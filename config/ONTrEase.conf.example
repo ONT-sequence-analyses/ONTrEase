@@ -1,0 +1,86 @@
+# ONTrEase configuration - copy to ONTrEase.conf (or ~/.config/ONTrEase/ONTrEase.conf) and edit.
+# This is a plain shell file: KEY=value, no spaces around "=". install.sh writes
+# config/ONTrEase.conf for you with the paths it found. Any setting can also be overridden
+# per run:  ONTrEase cleanreads ... --set MIN_LEN=500      (precedence: built-in default < config < command line)
+
+# ---------------------------------------------------------------- tool locations
+# install.sh fills this in with the path of every program it installed or that you pointed it to. You can also set any of
+# them by hand: an executable named here is used instead of the same program found in PATH.
+#ENV_BIN=/opt/ONTrEase/tools/env/bin                # conda env: python + matplotlib (+ the conda tools)
+#DORADO_BIN=/opt/ONTrEase/tools/dorado-2.1.1-linux-x64/bin/dorado
+#POD5_BIN=/opt/ONTrEase/tools/env/bin/pod5
+#SAMTOOLS_BIN=/opt/ONTrEase/tools/env/bin/samtools
+#NANOFILT_BIN=/opt/ONTrEase/tools/env/bin/NanoFilt
+#PORECHOP_BIN=/opt/ONTrEase/tools/Porechop-0.2.4/bin/porechop   # built by install.sh (not from conda)
+#BLASTN_BIN=/opt/ncbi-blast/bin/blastn
+#BLASTDBCMD_BIN=/opt/ncbi-blast/bin/blastdbcmd
+#UPDATE_BLASTDB_BIN=/opt/ncbi-blast/bin/update_blastdb.pl
+#MAFFT_BIN=/opt/mafft/bin/mafft
+#FASTME_BIN=/opt/ONTrEase/tools/env/bin/fastme
+#CDHIT_BIN=/opt/ONTrEase/tools/env/bin/cd-hit-est
+#RAXMLNG_BIN=/opt/ONTrEase/tools/env/bin/raxml-ng
+#MRBAYES_BIN=/opt/ONTrEase/tools/env/bin/mb
+
+# ---------------------------------------------------------------- general
+#THREADS=32                       # default: all available cores
+
+# ---------------------------------------------------------------- input folders (nested folders)
+# Every folder at any depth that directly holds the first module's input files (.pod5, BAM/FASTQ, FASTA/FASTQ, *.xml) is analysed on its own;
+# results go to <output>/<path below -i>/ (unit_map.tsv lists them). Folders called *_fail, *_skip, unclassified* and hidden folders are skipped.
+#INCLUDE_FAIL_SKIP=1              # also analyse *_fail / *_skip folders (or --include-fail-skip)
+#FLAT=1                           # cleanreads onwards: ONE run, one sample per sub-folder, as before (or --flat); not for basecalling
+#POOL=1                           # merge the reads into ONE sample (with --flat: of all folders) (or --pool)
+
+# ---------------------------------------------------------------- basecalling
+#KIT_NAME=SQK-NBD114-24           # sequencing / barcoding kit of the run (or --kit on the command line)
+#MULTIPLEXED=auto                 # auto = look the kit up (unknown kit -> ONTrEase asks); yes | no to force
+DORADO_MODEL=sup                  # 'sup' = automatically chosen super-accuracy model (needs internet the
+                                  # first time, or: dorado download --model sup)
+#DORADO_EXTRA=""                  # extra options for dorado basecaller / duplex
+#DORADO_DUPLEX_EXTRA=""           # extra options for dorado duplex only, e.g. "--device cuda:0"
+#DORADO_DUPLEX_RETRY_EXTRA="--batchsize 64"   # after a crash (segmentation fault ...) dorado duplex is run once more with these added; "" = no retry
+#DORADO_DEMUX_EXTRA=""            # extra options for dorado demux
+INCLUDE_UNCLASSIFIED=0            # 1 = also run duplex on the reads dorado could not assign to a barcode
+KEEP_INTERMEDIATE=0               # 1 = keep simplex calls, demux BAMs and pod5 subsets (large)
+
+# ---------------------------------------------------------------- cleanreads
+USE_PORECHOP=1                    # 0 = skip the porechop adapter-cleanup step
+MIN_Q=20                          # minimum mean read quality
+MIN_LEN=1000                      # minimum read length
+MIN_GC=0.01                       # minimum GC fraction
+MAX_GC=0.99                       # maximum GC fraction
+#CLEAN_POOL=1                     # loose files of the input folder are ONE sample instead of one sample per file
+
+# ---------------------------------------------------------------- which reads are used (TrEase)
+# Default when you set none of the three: ALL reads are used. Use at most ONE below 100
+# (or the options --bestQ-percent / --longest-percent / --random-percent).
+#BEST_Q_PERCENT=50                # best X % by mean read quality (FASTQ input only; after cleanreads the FASTQ is used automatically)
+#LONGEST_PERCENT=50               # longest X % of the reads (FASTA or FASTQ)
+#RANDOM_PERCENT=100               # random X % of the reads (FASTA or FASTQ); 100 = all reads
+SUBSET_SEED=1                     # seed of the random subset
+
+# ---------------------------------------------------------------- TrEase (uses BLAST_DB, BLAST_THREADS, BLAST_EVALUE, BLAST_EXTRA from above)
+PHY_FLANK_PERCENT=5               # subject sequence kept on each side of the aligned region, % of the query length
+#PHY_MAFFT_EXTRA=""               # extra mafft options (mafft --auto --adjustdirection is always used)
+PHY_MAX_GAP_PERCENT=80            # after the MSA is cropped to the first query sequence, sequences with MORE than this % gaps are removed (or --max-gap-percent N)
+PHY_FASTME_MODEL=T                # FastME DNA model, used as  fastme -d<model>:  T = TN93 (default), 4 = F84, K = K2P, J = JC69, p = p-distance, L = LogDet
+PHY_BOOTSTRAP=1000                # bootstrap replicates (fastme -b); shown as percent on the inner nodes; 0 = no bootstrap; or --bootstrap N
+#PHY_FASTME_SEED=1               # seed of the bootstrap (fastme -z)
+#PHY_FASTME_EXTRA=""              # extra FastME options
+PHY_TREE_METHODS=fastme           # one or more, in priority order: fastme,raxml-ng,mrbayes (or --tree fastme,raxml-ng). The FIRST tree gives the topology
+PHY_MERGE_SUPPORT=1               # more than one method: write the support values of all methods onto the first tree as percentages,
+                                  # e.g. 100/087/034 (XXX = clade not in that tree, --- = clade without a value); 0 = off (--no-merge-support)
+RAXML_MODEL=GTR+I+G               # raxml-ng --model ; bootstrap replicates: RAXML_BOOTSTRAP (default PHY_BOOTSTRAP = 1000)
+#MRBAYES_NST=6                    # GTR = nst=6
+#MRBAYES_RATES=equal              # equal (plain GTR) | gamma | invgamma | propinv
+MRBAYES_NGEN=5000000              # generations (--mrbayes-ngen)
+MRBAYES_BURNIN=0.30               # burn-in fraction, 0.30 or 30 (--mrbayes-burnin)
+#MRBAYES_NRUNS=2  MRBAYES_NCHAINS=4  MRBAYES_SAMPLEFREQ=1000  MRBAYES_EXTRA=""   # ASDSF > 0.01 gives a convergence warning
+#PHY_MAX_SEQS_WARN=3000           # warn when more sequences than this go into the alignment
+
+# ---------------------------------------------------------------- the BLAST search used by TrEase
+#BLAST_DB=/path/to/blastdb/nt     # local database prefix (e.g. .../nt  -> nt.00.nin ...); or --blast-db
+BLAST_THREADS=4                   # blastn threads; or --blast-threads
+BLAST_MAX_TARGET_SEQS=10
+BLAST_EVALUE=10e-30
+#BLAST_EXTRA=""

@@ -1,0 +1,4 @@
+tools/
+config/ONTrEase.conf
+__pycache__/
+*.pyc
