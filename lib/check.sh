@@ -128,15 +128,32 @@ run_checks() {
     echo "GENOMise"
     _tool flye flye --version
     _ok "settings" "$FLYE_READ_TYPE, threads $FLYE_THREADS, polishing iterations $FLYE_ITERATIONS, meta=$([ "$FLYE_META" = 1 ] && echo on || echo off)"
-    if [ "$EXCLUDE_BACTERIA" = 1 ] || [ "$EXCLUDE_ARCHAEA" = 1 ]; then
-      _tool kraken2 kraken2 --version
-      if [ -z "$KRAKEN_DB" ]; then _bad "KRAKEN_DB" "not set (use --kraken-db /path/to/db)"
-      elif [ -n "$(kraken_nodes "$KRAKEN_DB")" ] && [ -s "$KRAKEN_DB/hash.k2d" ]; then _ok "kraken2 database" "$KRAKEN_DB"
-      elif [ -d "$KRAKEN_DB" ]; then _bad "kraken2 database" "$KRAKEN_DB lacks hash.k2d or nodes.dmp (see the README: Kraken2 database)"
-      else _bad "kraken2 database" "folder not found: $KRAKEN_DB"; fi
+    if [ -n "$CONTAM_TAXA" ]; then
+      _tool blastn blastn -version
+      _tool blastdbcmd blastdbcmd -version
+      if [ -z "$MEGAN_DIR" ]; then _bad "MEGAN_DIR" "not set (config: MEGAN_DIR=/path/to/megan) - needed by --contam-taxa"
+      else
+        for s in blast2rma rma2info; do
+          if [ -x "$MEGAN_DIR/tools/$s" ]; then _ok "$s" "$MEGAN_DIR/tools/$s"; else _bad "$s" "not found/executable in $MEGAN_DIR/tools"; fi
+        done
+      fi
+      if [ -z "$BLAST_DB" ]; then _bad "BLAST_DB" "not set (use --blast-db /path/to/nt) - needed by --contam-taxa"
+      elif command -v blastdbcmd >/dev/null 2>&1 && blastdbcmd -db "$BLAST_DB" -info >/dev/null 2>&1; then _ok "BLAST database" "$BLAST_DB"
+      else _bad "BLAST database" "cannot open '$BLAST_DB'"; fi
+      if [ -n "$CONTAM_TAXDUMP" ]; then
+        if [ -s "$CONTAM_TAXDUMP/nodes.dmp" ]; then _ok "taxonomy" "$CONTAM_TAXDUMP (nodes.dmp$([ -s "$CONTAM_TAXDUMP/names.dmp" ] && echo ', names.dmp'))"
+        else _bad "taxonomy" "$CONTAM_TAXDUMP/nodes.dmp not found (--taxdump: folder of NCBI's taxdump.tar.gz)"; fi
+      else _warn "taxonomy" "no --taxdump: taxon names and lineages are asked from NCBI online (needs internet; --taxdump DIR avoids it)"; fi
+      _ok "--contam-taxa" "$CONTAM_TAXA (BLAST of all reads: slow on large data sets)"
+    fi
+    if [ -n "$CONTAM_FASTA" ]; then
+      _tool minimap2 minimap2 --version
+      _tool seqkit seqkit version
+      if [ -s "$CONTAM_FASTA" ]; then _ok "--contam-fasta" "$CONTAM_FASTA (hits: MAPQ >= $CONTAM_MIN_MAPQ, identity >= $CONTAM_MIN_IDENTITY; read removed if >= $CONTAM_MIN_FRACTION of it is covered)"
+      else _bad "--contam-fasta" "file not found or empty: $CONTAM_FASTA"; fi
     fi
     if [ "$ASSEMBLE_ORGANELLES" = 1 ]; then
-      _tool minimap2 minimap2 --version
+      [ -n "$CONTAM_FASTA" ] || _tool minimap2 minimap2 --version
       if [ -n "$ORGANELLE_TAXON" ]; then
         if command -v python3 >/dev/null 2>&1; then _ok "NCBI (organelle references)" "taxon '$ORGANELLE_TAXON' is downloaded from NCBI at the first run (needs internet; cached in ${ORGANELLE_CACHE:-<output>/organelle_references})"; fi
       fi

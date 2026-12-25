@@ -23,7 +23,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stats as ST  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.0.2"
 MAX_SAMPLES_PLOT = 8
 
 
@@ -605,10 +605,10 @@ def sec_genomise(d, P, tables_dir):
     G = d["gen_dir"]
     O = d["O"]
     h = ["<h2 id='genomise'>6. GENOMise - genome assembly</h2>"]
-    h.append("<h3>Assemblies</h3>" + table(["sample", "status", "input files", "reads in", "removed: bacteria/archaea", "removed: organelle", "reads used", "contigs", "total length", "largest", "N50", "circular", "mito contigs", "plastid contigs"],
-                                           [[g["sample"], g["status"], g["input_files"], fint(g["reads_input"]), fint(g["reads_removed_bacteria_archaea"]), fint(g["reads_removed_organelle"]),
+    h.append("<h3>Assemblies</h3>" + table(["sample", "status", "input files", "reads in", "removed: contaminant FASTA", "removed: contaminant taxa", "removed: organelle", "reads used", "contigs", "total length", "largest", "N50", "circular", "mito contigs", "plastid contigs"],
+                                           [[g["sample"], g["status"], g["input_files"], fint(g["reads_input"]), fint(g.get("reads_removed_contam_fasta", "0")), fint(g.get("reads_removed_contam_taxa", "0")), fint(g["reads_removed_organelle"]),
                                              fint(g["reads_used_for_assembly"]), fint(g["contigs"]), fint(g["total_length"]), fint(g["largest_contig"]), fint(g["N50"]),
-                                             fint(g["circular_contigs"]), fint(g["mito_contigs"]), fint(g["chloroplast_contigs"])] for g in d["gen"]], numeric=range(2, 14)))
+                                             fint(g["circular_contigs"]), fint(g["mito_contigs"]), fint(g["chloroplast_contigs"])] for g in d["gen"]], numeric=range(2, 15)))
     flye = next((x[2] for x in d["run_info"] if len(x) >= 3 and x[1] == "FLYE_READ_TYPE"), "")
     meta = next((x[2] for x in d["run_info"] if len(x) >= 3 and x[1] == "FLYE_META"), "0")
     h.append(f"<div class='note'>Flye {esc(flye)} reads, mode: {'metagenome (--meta)' if meta == '1' else 'isolate'}.</div>")
@@ -621,9 +621,14 @@ def sec_genomise(d, P, tables_dir):
         if flow:
             sec.append(table(["step", "reads", "bases", "N50", "mean read Q", "median read Q"],
                              [[r["step"], fint(r["reads"]), fint(r["bases"]), fint(r["N50"]), fnum(r["mean_read_Q"]) if r["mean_read_Q"] != "NA" else "NA", r["median_read_Q"]] for r in flow], numeric=range(1, 6)))
-        kr = read_tsv(os.path.join(sd, "kraken", "removed_summary.tsv"))
-        if kr:
-            sec.append(f"<div class='note'>kraken2: {fint(kr[0]['removed'])} of {fint(kr[0]['reads_in'])} reads ({kr[0]['pct_removed']} %) were classified under Bacteria/Archaea and removed.</div>")
+        cs = read_tsv(os.path.join(sd, "contamination", "contaminant_summary.tsv"))
+        if cs:
+            sec.append("<div class='note'>Contaminant FASTA (minimap2): reads removed, by the contaminant sequence with the longest hit - " +
+                       ", ".join(f"{esc(r['contaminant_sequence'])}: {fint(r['reads'])}" for r in sorted(cs, key=lambda r: -int(r['reads']))[:12]) + ".</div>")
+        ct = read_tsv(os.path.join(sd, "contamination", "taxa", "contaminant_taxa.tsv"))
+        if ct:
+            sec.append(table(["contaminant taxon", "TaxID", "reads removed (taxon or below)"],
+                             [[r.get("contaminant_taxon", ""), r.get("taxid", ""), fint(r.get("reads_assigned_to_it_or_below", "0")) if r.get("reads_assigned_to_it_or_below", "").isdigit() else r.get("reads_assigned_to_it_or_below", "")] for r in ct], numeric=[2]))
         # contigs + coverage plot
         info = []
         ai = os.path.join(sd, "assembly_info.txt")
@@ -683,7 +688,7 @@ def sec_genomise(d, P, tables_dir):
                                   (os.path.join(sd, "qc", "qc_summary.tsv"), "quality-control summary"), (os.path.join(sd, "qc", "quast", "report.html"), "QUAST report"),
                                   (os.path.join(sd, "qc", "inspector", "*"), "Inspector results"), (os.path.join(sd, "qc", "busco", "short_summary*.txt"), "BUSCO summary"),
                                   (os.path.join(od, "mitochondrion.fasta"), "mitochondrial contigs"), (os.path.join(od, "chloroplast.fasta"), "plastid contigs"),
-                                  (os.path.join(od, "organelle_contigs.tsv"), "organelle contigs"), (os.path.join(sd, "kraken", "removed_read_ids.txt"), "reads removed by kraken2"),
+                                  (os.path.join(od, "organelle_contigs.tsv"), "organelle contigs"),
                                   (os.path.join(sd, "reads_used_for_assembly.*"), "the reads that went into the assembly")]))
         h.append("".join(sec))
     h.append(files_list(O, [(os.path.join(G, "GENOMise_summary.tsv"), "one row per assembly")]))

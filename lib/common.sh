@@ -19,7 +19,7 @@ run() { log_cmd "$@"; is_dry && return 0; "$@"; }
 
 # Tools that can be given as an explicit executable (VAR=/path/to/exe in the config file, written by install.sh).
 # An explicit path beats everything else on PATH. Format: VAR:command
-TOOL_VARS="SAMTOOLS_BIN:samtools NANOFILT_BIN:NanoFilt BLASTN_BIN:blastn BLASTDBCMD_BIN:blastdbcmd UPDATE_BLASTDB_BIN:update_blastdb.pl FLYE_BIN:flye MAFFT_BIN:mafft FASTME_BIN:fastme CDHIT_BIN:cd-hit-est PORECHOP_BIN:porechop RAXMLNG_BIN:raxml-ng MRBAYES_BIN:mb MINIMAP2_BIN:minimap2 QUAST_BIN:quast.py GFASTATS_BIN:gfastats INSPECTOR_BIN:inspector.py BUSCO_BIN:busco KRAKEN2_BIN:kraken2"
+TOOL_VARS="SAMTOOLS_BIN:samtools NANOFILT_BIN:NanoFilt BLASTN_BIN:blastn BLASTDBCMD_BIN:blastdbcmd UPDATE_BLASTDB_BIN:update_blastdb.pl FLYE_BIN:flye MAFFT_BIN:mafft FASTME_BIN:fastme CDHIT_BIN:cd-hit-est PORECHOP_BIN:porechop RAXMLNG_BIN:raxml-ng MRBAYES_BIN:mb MINIMAP2_BIN:minimap2 QUAST_BIN:quast.py GFASTATS_BIN:gfastats INSPECTOR_BIN:inspector.py BUSCO_BIN:busco SEQKIT_BIN:seqkit"
 
 # config variable that sets the executable of a command ("" if there is none)
 tool_var() { local p; for p in $TOOL_VARS; do [ "${p#*:}" = "$1" ] && { printf '%s' "${p%%:*}"; return 0; }; done; case "$1" in pod5) printf POD5_BIN;; dorado) printf DORADO_BIN;; esac; }
@@ -139,10 +139,13 @@ set_defaults() {
   : "${FLYE_EXTRA:=}"                   # any extra flye options
   : "${FLYE_PER_FILE:=0}"               # 1 = every file of a folder is its own assembly (default: files of one folder are pooled)
   : "${FLYE_CLEAN_INPUT:=fastq}"        # what flye reads after cleanreads: fastq (all clean reads) | fasta (the BLAST subset)
-  : "${EXCLUDE_BACTERIA:=0}"            # 1 = remove reads classified as Bacteria (kraken2) before assembling
-  : "${EXCLUDE_ARCHAEA:=0}"             # 1 = also remove Archaea
-  : "${KRAKEN_DB:=}"                    # kraken2 database folder (needed with --exclude-bacteria)
-  : "${KRAKEN_EXTRA:=}"
+  : "${CONTAM_FASTA:=}"                 # FASTA of contaminant genomes: reads that map to it (minimap2) are removed before assembling
+  : "${CONTAM_TAXA:=}"                  # contaminant taxa (names or TaxIDs, comma separated): blastn + MEGAN; reads assigned to them (or below) are removed
+  : "${CONTAM_TAXDUMP:=}"               # folder with NCBI nodes.dmp / names.dmp (otherwise the taxonomy is asked from NCBI online)
+  : "${CONTAM_MIN_MAPQ:=20}"            # a minimap2 hit counts if its mapping quality is >= this
+  : "${CONTAM_MIN_IDENTITY:=0.85}"      # ... and its identity (matches / alignment length) >= this (0 = no identity filter; then minimap2 runs without -c, faster)
+  : "${CONTAM_MIN_FRACTION:=0.5}"       # a read is removed if the hits cover >= this fraction of its length
+  : "${KEEP_CONTAM_READS:=0}"           # 1 = also write the removed reads (contamination/contaminant_reads.fastq.gz)
   : "${ASSEMBLE_ORGANELLES:=0}"         # 1 = assemble mitochondria / plastids first, then assemble the nuclear genome from the other reads
   : "${ORGANELLE_TAXON:=}"              # NCBI taxon (name or TaxID): the RefSeq organelle genomes of this taxon are downloaded as references
   : "${REF_MITO:=}"                     # your own mitochondrial reference FASTA
@@ -166,7 +169,8 @@ set_defaults() {
   : "${QUAST_EXTRA:=}"
   : "${INSPECTOR_EXTRA:=}"
   export FLYE_THREADS FLYE_ITERATIONS FLYE_META FLYE_READ_TYPE FLYE_EXTRA FLYE_PER_FILE FLYE_CLEAN_INPUT \
-         EXCLUDE_BACTERIA EXCLUDE_ARCHAEA KRAKEN_DB KRAKEN_EXTRA ASSEMBLE_ORGANELLES ORGANELLE_TAXON REF_MITO REF_CHLO ORGANELLE_MAX_REFS ORGANELLE_CACHE \
+         CONTAM_FASTA CONTAM_TAXA CONTAM_TAXDUMP CONTAM_MIN_MAPQ CONTAM_MIN_IDENTITY CONTAM_MIN_FRACTION KEEP_CONTAM_READS \
+         ASSEMBLE_ORGANELLES ORGANELLE_TAXON REF_MITO REF_CHLO ORGANELLE_MAX_REFS ORGANELLE_CACHE \
          ORGANELLE_BAIT_MIN_FRAC ORGANELLE_BAIT_MIN_ALN ORGANELLE_EXCLUDE_MIN_FRAC ORGANELLE_EXCLUDE_MIN_IDENT ORGANELLE_FLYE_EXTRA \
          GENOMISE_QUAST GENOMISE_GFASTATS GENOMISE_INSPECTOR GENOMISE_BUSCO BUSCO_LINEAGE BUSCO_DOWNLOAD_PATH BUSCO_ENV_BIN BUSCO_EXTRA QUAST_REFERENCE QUAST_EXTRA INSPECTOR_EXTRA
   export THREADS FORCE DORADO_BIN POD5_BIN DORADO_MODEL DORADO_EXTRA DORADO_DUPLEX_EXTRA DORADO_DUPLEX_RETRY_EXTRA DORADO_DEMUX_EXTRA KIT_NAME MULTIPLEXED \
@@ -324,13 +328,6 @@ find_units() {  # find_units ROOT KIND
     done
   return 0
 }
-# kraken_nodes DB  -> path of nodes.dmp of a Kraken2 database ("" if missing): DB/taxonomy/nodes.dmp (kraken2-build) or DB/nodes.dmp (newer prebuilt archives)
-kraken_nodes() {
-  local d="$1"
-  if [ -s "$d/taxonomy/nodes.dmp" ]; then printf '%s' "$d/taxonomy/nodes.dmp"
-  elif [ -s "$d/nodes.dmp" ]; then printf '%s' "$d/nodes.dmp"; fi
-  return 0
-}
 # unit_rel_clean REL   drop the folders ONTrEase itself created in an earlier run (…/01_basecalling/duplex, …/02_cleanreads/fastq)
 # so that the result path mirrors the original run layout.   runA/s1/01_basecalling/duplex -> runA/s1
 unit_rel_clean() {
@@ -351,7 +348,7 @@ write_run_info() {
   local chain="$1" wf="$2" out="${LOGDIR:-$OUTDIR/logs}/run_info.tsv" k m
   mkdir -p "$(dirname "$out")"
   # the built-in default of every key (4th column), to show which settings were changed
-  local -A _RI_DEF=(); local _line _k _v _all="KIT_NAME MULTIPLEXED DORADO_MODEL INCLUDE_UNCLASSIFIED KEEP_INTERMEDIATE DORADO_EXTRA DORADO_DUPLEX_EXTRA DORADO_DUPLEX_RETRY_EXTRA DORADO_DEMUX_EXTRA USE_PORECHOP MIN_Q MIN_LEN MIN_GC MAX_GC CLEAN_POOL BLAST_DB BLAST_THREADS BLAST_MAX_TARGET_SEQS BLAST_EVALUE BLAST_EXTRA BEST_Q_PERCENT LONGEST_PERCENT RANDOM_PERCENT SUBSET_SEED MEGAN_DIR MEGAN_BLAST_MODE MEGAN_READS MEGAN_ASSIGN MEGAN_TAXA_OPTION MEGAN_READ_LEVEL MEGAN_SUMMARY MEGAN_SUMMARY_ARGS MEGAN_IMPORT_ARGS PHY_FLANK_PERCENT PHY_MAX_GAP_PERCENT PHY_TREE_METHODS PHY_MERGE_SUPPORT PHY_BOOTSTRAP PHY_FASTME_MODEL RAXML_MODEL RAXML_BOOTSTRAP MRBAYES_NST MRBAYES_RATES MRBAYES_NGEN MRBAYES_BURNIN MRBAYES_NRUNS MRBAYES_NCHAINS MRBAYES_SAMPLEFREQ FLYE_READ_TYPE FLYE_ITERATIONS FLYE_META FLYE_THREADS FLYE_PER_FILE FLYE_EXTRA EXCLUDE_BACTERIA EXCLUDE_ARCHAEA KRAKEN_DB ASSEMBLE_ORGANELLES ORGANELLE_TAXON REF_MITO REF_CHLO ORGANELLE_MAX_REFS ORGANELLE_BAIT_MIN_FRAC ORGANELLE_BAIT_MIN_ALN ORGANELLE_EXCLUDE_MIN_FRAC ORGANELLE_EXCLUDE_MIN_IDENT GENOMISE_QUAST GENOMISE_GFASTATS GENOMISE_INSPECTOR GENOMISE_BUSCO BUSCO_LINEAGE QUAST_REFERENCE"
+  local -A _RI_DEF=(); local _line _k _v _all="KIT_NAME MULTIPLEXED DORADO_MODEL INCLUDE_UNCLASSIFIED KEEP_INTERMEDIATE DORADO_EXTRA DORADO_DUPLEX_EXTRA DORADO_DUPLEX_RETRY_EXTRA DORADO_DEMUX_EXTRA USE_PORECHOP MIN_Q MIN_LEN MIN_GC MAX_GC CLEAN_POOL BLAST_DB BLAST_THREADS BLAST_MAX_TARGET_SEQS BLAST_EVALUE BLAST_EXTRA BEST_Q_PERCENT LONGEST_PERCENT RANDOM_PERCENT SUBSET_SEED MEGAN_DIR MEGAN_BLAST_MODE MEGAN_READS MEGAN_ASSIGN MEGAN_TAXA_OPTION MEGAN_READ_LEVEL MEGAN_SUMMARY MEGAN_SUMMARY_ARGS MEGAN_IMPORT_ARGS PHY_FLANK_PERCENT PHY_MAX_GAP_PERCENT PHY_TREE_METHODS PHY_MERGE_SUPPORT PHY_BOOTSTRAP PHY_FASTME_MODEL RAXML_MODEL RAXML_BOOTSTRAP MRBAYES_NST MRBAYES_RATES MRBAYES_NGEN MRBAYES_BURNIN MRBAYES_NRUNS MRBAYES_NCHAINS MRBAYES_SAMPLEFREQ FLYE_READ_TYPE FLYE_ITERATIONS FLYE_META FLYE_THREADS FLYE_PER_FILE FLYE_EXTRA CONTAM_FASTA CONTAM_TAXA CONTAM_TAXDUMP CONTAM_MIN_MAPQ CONTAM_MIN_IDENTITY CONTAM_MIN_FRACTION KEEP_CONTAM_READS ASSEMBLE_ORGANELLES ORGANELLE_TAXON REF_MITO REF_CHLO ORGANELLE_MAX_REFS ORGANELLE_BAIT_MIN_FRAC ORGANELLE_BAIT_MIN_ALN ORGANELLE_EXCLUDE_MIN_FRAC ORGANELLE_EXCLUDE_MIN_IDENT GENOMISE_QUAST GENOMISE_GFASTATS GENOMISE_INSPECTOR GENOMISE_BUSCO BUSCO_LINEAGE QUAST_REFERENCE"
   while IFS=$'\t' read -r _k _v; do [ -z "$_k" ] || _RI_DEF[$_k]="$_v"; done < <(
     env -i PATH="$PATH" HOME="${HOME:-/tmp}" bash -c '. "$1"; set_defaults; for k in $2; do printf "%s\t%s\n" "$k" "${!k:-}"; done' _ "${BASH_SOURCE[0]}" "$_all" 2>/dev/null || true)
   {
@@ -374,7 +371,7 @@ write_run_info() {
         blast)   keys="BLAST_DB BLAST_THREADS BLAST_MAX_TARGET_SEQS BLAST_EVALUE BLAST_EXTRA BEST_Q_PERCENT LONGEST_PERCENT RANDOM_PERCENT SUBSET_SEED";;
         MEGANise)    keys="MEGAN_DIR MEGAN_BLAST_MODE MEGAN_READS MEGAN_ASSIGN MEGAN_TAXA_OPTION MEGAN_READ_LEVEL MEGAN_SUMMARY MEGAN_SUMMARY_ARGS MEGAN_IMPORT_ARGS";;
         TrEase)   keys="BLAST_DB BEST_Q_PERCENT LONGEST_PERCENT RANDOM_PERCENT SUBSET_SEED PHY_FLANK_PERCENT PHY_MAX_GAP_PERCENT PHY_TREE_METHODS PHY_MERGE_SUPPORT PHY_BOOTSTRAP PHY_FASTME_MODEL RAXML_MODEL RAXML_BOOTSTRAP MRBAYES_NST MRBAYES_RATES MRBAYES_NGEN MRBAYES_BURNIN MRBAYES_NRUNS MRBAYES_NCHAINS MRBAYES_SAMPLEFREQ";;
-        GENOMise)    keys="FLYE_READ_TYPE FLYE_ITERATIONS FLYE_META FLYE_THREADS FLYE_PER_FILE FLYE_EXTRA EXCLUDE_BACTERIA EXCLUDE_ARCHAEA KRAKEN_DB ASSEMBLE_ORGANELLES ORGANELLE_TAXON REF_MITO REF_CHLO ORGANELLE_MAX_REFS ORGANELLE_BAIT_MIN_FRAC ORGANELLE_BAIT_MIN_ALN ORGANELLE_EXCLUDE_MIN_FRAC ORGANELLE_EXCLUDE_MIN_IDENT GENOMISE_QUAST GENOMISE_GFASTATS GENOMISE_INSPECTOR GENOMISE_BUSCO BUSCO_LINEAGE QUAST_REFERENCE";;
+        GENOMise)    keys="FLYE_READ_TYPE FLYE_ITERATIONS FLYE_META FLYE_THREADS FLYE_PER_FILE FLYE_EXTRA CONTAM_FASTA CONTAM_TAXA CONTAM_TAXDUMP CONTAM_MIN_MAPQ CONTAM_MIN_IDENTITY CONTAM_MIN_FRACTION KEEP_CONTAM_READS ASSEMBLE_ORGANELLES ORGANELLE_TAXON REF_MITO REF_CHLO ORGANELLE_MAX_REFS ORGANELLE_BAIT_MIN_FRAC ORGANELLE_BAIT_MIN_ALN ORGANELLE_EXCLUDE_MIN_FRAC ORGANELLE_EXCLUDE_MIN_IDENT GENOMISE_QUAST GENOMISE_GFASTATS GENOMISE_INSPECTOR GENOMISE_BUSCO BUSCO_LINEAGE QUAST_REFERENCE";;
       esac
       for k in $keys; do printf '%s\t%s\t%s\t%s\n' "${m//blast/MEGANise}" "$k" "${!k:-}" "${_RI_DEF[$k]-}"; done
     done
@@ -438,8 +435,16 @@ write_versions() {
   fi
   if [[ "$chain" == *" GENOMise "* ]]; then
     _row GENOMise flye "genome assembly and polishing" _ver flye --version
-    if [ "${EXCLUDE_BACTERIA:-0}" = 1 ]; then _row GENOMise kraken2 "classification of reads (bacteria removal)" _ver kraken2 --version; fi
-    if [ "${ASSEMBLE_ORGANELLES:-0}" = 1 ]; then _row GENOMise minimap2 "organelle read baiting, read exclusion, comparison with references" _ver minimap2 --version; fi
+    if [ -n "${CONTAM_TAXA:-}" ]; then
+      _row GENOMise blastn "contaminant taxa: BLAST of every read" _ver blastn -version
+      _row GENOMise blastdbcmd "contaminant taxa: TaxIDs of the BLAST hits" _ver blastdbcmd -version
+      if [ -n "${MEGAN_DIR:-}" ] && [ -x "$MEGAN_DIR/tools/blast2rma" ]; then
+        printf 'GENOMise\tblast2rma (MEGAN)\t%s\t%s\t%s\n' "$(_ver "$MEGAN_DIR/tools/blast2rma" --version)" "$MEGAN_DIR/tools/blast2rma" "contaminant taxa: BLAST XML -> .rma6"
+        printf 'GENOMise\trma2info (MEGAN)\t%s\t%s\t%s\n' "$(_ver "$MEGAN_DIR/tools/rma2info" --version)" "$MEGAN_DIR/tools/rma2info" "contaminant taxa: read -> taxon"
+      else printf 'GENOMise\tblast2rma (MEGAN)\tnot found\t-\tcontaminant taxa: BLAST XML -> .rma6\n'; fi
+    fi
+    if [ -n "${CONTAM_FASTA:-}" ]; then _row GENOMise seqkit "contaminant read removal (removing the read IDs)" _ver seqkit version; fi
+    if [ -n "${CONTAM_FASTA:-}" ] || [ "${ASSEMBLE_ORGANELLES:-0}" = 1 ]; then _row GENOMise minimap2 "$([ -n "${CONTAM_FASTA:-}" ] && echo 'contaminant read removal (--contam-fasta)')$([ -n "${CONTAM_FASTA:-}" ] && [ "${ASSEMBLE_ORGANELLES:-0}" = 1 ] && echo '; ')$([ "${ASSEMBLE_ORGANELLES:-0}" = 1 ] && echo 'organelle read baiting, read exclusion, comparison with references')" _ver minimap2 --version; fi
     [ "${GENOMISE_QUAST:-1}" != 1 ] || _row GENOMise quast.py "assembly statistics" _ver quast.py --version
     [ "${GENOMISE_GFASTATS:-1}" != 1 ] || _row GENOMise gfastats "assembly contiguity statistics" _ver gfastats --version
     [ "${GENOMISE_INSPECTOR:-1}" != 1 ] || _row GENOMise inspector.py "reference-free assembly error evaluation with reads" _ver inspector.py --version

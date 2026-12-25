@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # ONTrEase installer - no root needed.
-# For EVERY program the pipeline uses (samtools, NanoFilt, pod5, BLAST+, MAFFT, FastME, CD-HIT, RAxML-NG, MrBayes, Dorado, Porechop):
+# For EVERY program the pipeline uses (samtools, NanoFilt, BLAST+, MAFFT, FastME, CD-HIT, pod5, RAxML-NG, MrBayes, Dorado, Porechop):
 #   1. you give the path of an existing executable (--samtools-path, ... see --help)  -> it is used, nothing is installed
 #   2. otherwise it is downloaded and installed here (conda env in tools/env for most; tools/<name>/ for the rest)
 #   3. the path that ends up being used is written to config/ONTrEase.conf (SAMTOOLS_BIN=..., ...)
+# Also:
+#   * optionally downloads the NCBI NT BLAST database (--with-nt; TrEase needs a BLAST database)
 #   * ONTrEase adds the conda env, Dorado's bin/ and every configured executable to PATH at run time - nothing to export by hand
 set -euo pipefail
 
@@ -11,19 +13,21 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PREFIX="$HERE/tools"
 ENV_NAME=""
 DORADO_VERSION="2.1.1"
+MEGAN_VERSION="6.25.10"
 PORECHOP_VERSION="0.2.4"
 # versions used when a tool has to be downloaded and built here (conda normally provides them; see "other tools" below)
 BLAST_VERSION="2.16.0" SAMTOOLS_VERSION="1.21" FLYE_VERSION="2.9.5" MAFFT_VERSION="7.525" FASTME_VERSION="2.1.6.4" CDHIT_VERSION="4.8.1"
-MINIMAP2_VERSION="2.28" RAXMLNG_VERSION="1.2.2" MRBAYES_VERSION="3.2.7a" KRAKEN2_VERSION="2.1.3"
-TOOL_KEYS=(samtools nanofilt pod5 blast mafft fastme cdhit raxmlng mrbayes)
+MINIMAP2_VERSION="2.28" RAXMLNG_VERSION="1.2.2" MRBAYES_VERSION="3.2.7a"
+TOOL_KEYS=(samtools nanofilt blast mafft fastme cdhit pod5 raxmlng mrbayes)
 declare -A UPATH=() TPATH=() SKIP=()     # UPATH: executable given by the user   TPATH: executable that will be used (-> config file)
-DO_ENV=1 DO_PORECHOP=1 DO_DORADO=1 DO_MEGAN=1 DO_BUSCO=1 USER_BUSCO="" NT_DIR="" LINK_BIN="" DRY=0 INSTALL_MINIFORGE=0
-USER_DORADO="" USER_MEGAN="" USER_PORECHOP="" PORECHOP_TARBALL=""
 # programs this package does not use are never installed
-for _k in flye minimap2 kraken2 quast gfastats inspector; do SKIP[$_k]=1; done; DO_MEGAN=0 DO_BUSCO=0
+for _k in flye minimap2 quast gfastats inspector seqkit; do SKIP[$_k]=1; done
+DO_ENV=1 DO_PORECHOP=1 DO_DORADO=1 DO_MEGAN=0 DO_BUSCO=0 USER_BUSCO="" NT_DIR="" LINK_BIN="" DRY=0 INSTALL_MINIFORGE=0
+USER_DORADO="" USER_MEGAN="" USER_PORECHOP="" PORECHOP_TARBALL=""
 CONF_WRITTEN=0 PROBLEMS=()
 
 DORADO_URL_BASE="https://cdn.oxfordnanoportal.com/software/analysis"
+MEGAN_URL_BASE="https://software-ab.cs.uni-tuebingen.de/download/megan6"
 MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh"
 
 usage() { cat <<EOF
@@ -32,12 +36,17 @@ Usage: ./install.sh [options]
 Every program is either one you already have (give its path) or it is downloaded and installed here.
 
 Use an existing program (no install; the path goes into config/ONTrEase.conf):
-  --samtools-path FILE    samtools                --nanofilt-path FILE   NanoFilt
-  --blast-path FILE|DIR   blastn, or the folder holding blastn + blastdbcmd (+ update_blastdb.pl)
-  --mafft-path FILE       mafft                   --fastme-path FILE     fastme
-  --cdhit-path FILE       cd-hit-est              --pod5-path FILE       pod5
-  --raxml-ng-path FILE    raxml-ng                --mrbayes-path FILE    mb (MrBayes)
-  --dorado-path FILE      dorado                  --porechop-path FILE   porechop
+  --samtools-path FILE     samtools
+  --nanofilt-path FILE     NanoFilt
+  --blast-path FILE|DIR    blastn, or the folder holding blastn + blastdbcmd (+ update_blastdb.pl)
+  --mafft-path FILE        mafft
+  --fastme-path FILE       fastme
+  --cdhit-path FILE        cd-hit-est
+  --pod5-path FILE         pod5
+  --raxml-ng-path FILE     raxml-ng (TrEase)
+  --mrbayes-path FILE      mb (MrBayes, TrEase)
+  --dorado-path FILE       dorado
+  --porechop-path FILE     porechop
   --skip-tool NAME        do not install NAME at all (samtools nanofilt blast mafft fastme cdhit pod5 raxmlng mrbayes dorado porechop; repeatable)
 
 Where things go:
@@ -51,11 +60,9 @@ Where things go:
 Versions (used when a tool is downloaded):
   --dorado-version X.Y.Z   (default: $DORADO_VERSION)
   --porechop-version X.Y.Z (default: $PORECHOP_VERSION)      --porechop-tarball FILE  (offline: Porechop source saved from GitHub)
-  --blast-version $BLAST_VERSION  --samtools-version $SAMTOOLS_VERSION  --mafft-version $MAFFT_VERSION  --fastme-version $FASTME_VERSION
-  --cdhit-version $CDHIT_VERSION  --raxml-ng-version $RAXMLNG_VERSION  --mrbayes-version $MRBAYES_VERSION     (only used for tools that conda cannot provide)
+  --samtools-version $SAMTOOLS_VERSION  --blast-version $BLAST_VERSION  --mafft-version $MAFFT_VERSION  --fastme-version $FASTME_VERSION  --cdhit-version $CDHIT_VERSION  --raxml-ng-version $RAXMLNG_VERSION  --mrbayes-version $MRBAYES_VERSION     (only used for tools that conda cannot provide)
 
   --skip-dorado | --skip-pod5 | --skip-porechop     (same as --skip-tool NAME)
-  The NT BLAST database: --with-nt DIR (very large). Other databases: see the README.
   --dry-run               show what would be done
   -h, --help
 EOF
@@ -85,10 +92,10 @@ while [ $# -gt 0 ]; do
     --mrbayes-path)  UPATH[mrbayes]="$(readlink -m "${2:?}")"; shift 2;;
     --skip-tool)
       case "${2:?}" in
-        samtools|nanofilt|blast|flye|mafft|fastme|cdhit|pod5|minimap2|raxmlng|mrbayes|kraken2|quast|gfastats|inspector) SKIP["$2"]=1;;
+        samtools|nanofilt|blast|mafft|fastme|cdhit|pod5|raxmlng|mrbayes) SKIP["$2"]=1;;
         raxml-ng) SKIP[raxmlng]=1;;
-        busco) DO_BUSCO=0;; dorado) DO_DORADO=0;; megan) DO_MEGAN=0;; porechop) DO_PORECHOP=0;;
-        *) echo "--skip-tool: unknown tool '$2' (samtools nanofilt blast flye mafft fastme cdhit pod5 minimap2 raxmlng mrbayes kraken2 quast gfastats inspector busco dorado porechop megan)" >&2; exit 1;;
+        dorado) DO_DORADO=0;; porechop) DO_PORECHOP=0;;
+        *) echo "--skip-tool: unknown tool '$2' (samtools nanofilt blast mafft fastme cdhit pod5 raxmlng mrbayes dorado porechop)" >&2; exit 1;;
       esac; shift 2;;
     --dorado-path) USER_DORADO="$(readlink -m "${2:?}")"; DO_DORADO=0; shift 2;;
     --porechop-version) PORECHOP_VERSION="${2:?}"; shift 2;;
@@ -130,6 +137,7 @@ problem() { warn "$*"; PROBLEMS+=("$*"); }
 ENV_PREFIX=""
 BUSCO_ENV_PREFIX=""
 DORADO_DIR=""
+MEGAN_DIR=""
 PORECHOP_DIR=""
 BLAST_DB=""
 
@@ -137,7 +145,7 @@ BLAST_DB=""
 write_config() {
   [ "$CONF_WRITTEN" = 0 ] || return 0
   CONF_WRITTEN=1
-  # find an existing dorado when the installer did not download one
+  # find an existing dorado / MEGAN when the installer did not download one
   DORADO_BIN_PATH=""
   if [ -n "$DORADO_DIR" ] && [ -x "$DORADO_DIR/bin/dorado" ]; then DORADO_BIN_PATH="$DORADO_DIR/bin/dorado"
   elif [ -n "$USER_DORADO" ]; then DORADO_BIN_PATH="$USER_DORADO"
@@ -145,6 +153,14 @@ write_config() {
   PORECHOP_BIN_PATH=""
   if [ -n "$PORECHOP_DIR" ] && [ -x "$PORECHOP_DIR/bin/porechop" ]; then PORECHOP_BIN_PATH="$PORECHOP_DIR/bin/porechop"
   elif [ -n "$USER_PORECHOP" ]; then PORECHOP_BIN_PATH="$USER_PORECHOP"; fi
+  MEGAN_HOME_FOUND=""
+  if [ -n "$MEGAN_DIR" ] && [ -x "$MEGAN_DIR/tools/blast2rma" ]; then MEGAN_HOME_FOUND="$MEGAN_DIR"
+  elif [ -n "$USER_MEGAN" ]; then MEGAN_HOME_FOUND="$USER_MEGAN"
+  else
+    for c in "$(command -v blast2rma 2>/dev/null | xargs -r dirname | xargs -r dirname)" "$HOME/megan" "$HOME/MEGAN" "/opt/megan" "/opt/MEGAN" ; do
+      [ -n "$c" ] && [ -x "$c/tools/blast2rma" ] && { MEGAN_HOME_FOUND="$c"; break; }
+    done
+  fi
   local CONF="$HERE/config/ONTrEase.conf"
   local BEGIN="# >>> install.sh managed block (re-written on every install) >>>"
   local END="# <<< install.sh managed block <<<"
@@ -168,10 +184,10 @@ write_config() {
       minimap2) block+="MINIMAP2_BIN=$v"$'\n';;
       raxmlng)  block+="RAXMLNG_BIN=$v"$'\n';;
       mrbayes)  block+="MRBAYES_BIN=$v"$'\n';;
-      kraken2)  block+="KRAKEN2_BIN=$v"$'\n';;
       quast)    block+="QUAST_BIN=$v"$'\n';;
       gfastats) block+="GFASTATS_BIN=$v"$'\n';;
       inspector) block+="INSPECTOR_BIN=$v"$'\n';;
+      seqkit)   block+="SEQKIT_BIN=$v"$'\n';;
     esac
   done
   # BUSCO: its own conda environment (BUSCO's dependencies conflict with the rest) or the executable you gave
@@ -179,6 +195,7 @@ write_config() {
   elif [ -n "$USER_BUSCO" ]; then block+="BUSCO_BIN=$USER_BUSCO"$'\n'; fi
   [ -n "$DORADO_BIN_PATH" ]   && block+="DORADO_BIN=$DORADO_BIN_PATH"$'\n'
   [ -n "$PORECHOP_BIN_PATH" ] && block+="PORECHOP_BIN=$PORECHOP_BIN_PATH"$'\n'
+  [ -n "$MEGAN_HOME_FOUND" ]  && block+="MEGAN_DIR=$MEGAN_HOME_FOUND"$'\n'
   [ -n "$BLAST_DB" ]          && block+="BLAST_DB=$BLAST_DB"$'\n'
   block+="$END"
   say "Writing config/ONTrEase.conf"
@@ -203,6 +220,7 @@ write_config() {
   elif [ "$DO_BUSCO" = 1 ]; then info "  busco    : NOT installed - rerun ./install.sh (needs conda), or give --busco-path"; fi
   [ -n "$DORADO_BIN_PATH" ]  && info "  dorado : $DORADO_BIN_PATH" || info "  dorado : not found - set DORADO_BIN=/path/to/dorado in the config"
   [ -n "$PORECHOP_BIN_PATH" ] && info "  porechop: $PORECHOP_BIN_PATH" || info "  porechop: not installed here - cleanreads will use any 'porechop' in PATH (or set PORECHOP_BIN / USE_PORECHOP=0)"
+  [ -n "$MEGAN_HOME_FOUND" ] && info "  MEGAN  : $MEGAN_HOME_FOUND (blast2rma: $MEGAN_HOME_FOUND/tools/blast2rma)" || info "  MEGAN  : not found - set MEGAN_DIR=/path/to/megan in the config"
 }
 # whatever happens later (a failed download, an error), the config file gets written
 trap 'write_config || true' EXIT
@@ -211,7 +229,7 @@ trap 'write_config || true' EXIT
 say "Pre-flight checks"
 [ "$(uname -s)" = Linux ] || die "this installer is for Linux only"
 ARCH="$(uname -m)"
-[ "$ARCH" = x86_64 ] || warn "architecture is $ARCH - the Dorado download below is for x86_64; use --skip-dorado and install matching builds yourself"
+[ "$ARCH" = x86_64 ] || warn "architecture is $ARCH - the Dorado/MEGAN downloads below are for x86_64; use --skip-dorado and install matching builds yourself"
 command -v tar >/dev/null || die "tar not found"
 if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then info "NVIDIA GPU: $(nvidia-smi -L | head -1)"
 else warn "no NVIDIA GPU / driver detected - basecalling (module basecalling) needs one; the other modules do not"; fi
@@ -222,13 +240,13 @@ mkdir -p "$PREFIX"
 INSTALL_RECORD="$PREFIX/.ONTrEase_install"
 record() { if [ "$DRY" = 0 ]; then grep -qxF "$1" "$INSTALL_RECORD" 2>/dev/null || echo "$1" >> "$INSTALL_RECORD"; fi; return 0; }
 record "bundle=$HERE"
-[ -z "$ENV_NAME" ] || record "env_name=$ENV_NAME"
+[ -z "$ENV_NAME" ] || { record "env_name=$ENV_NAME"; record "env_name=${ENV_NAME}_busco"; }
 info "tools will be placed in: $PREFIX"
 
 # ------------------------------------------------------------------ helpers for the tools
 tool_cmd() { case "$1" in samtools) echo samtools;; nanofilt) echo NanoFilt;; blast) echo blastn;; flye) echo flye;; mafft) echo mafft;;
                           fastme) echo fastme;; cdhit) echo cd-hit-est;; pod5) echo pod5;; minimap2) echo minimap2;; raxmlng) echo raxml-ng;;
-                          mrbayes) echo mb;; kraken2) echo kraken2;; quast) echo quast.py;; gfastats) echo gfastats;; inspector) echo inspector.py;; esac; }
+                          mrbayes) echo mb;; quast) echo quast.py;; gfastats) echo gfastats;; inspector) echo inspector.py;; seqkit) echo seqkit;; esac; }
 want() { [ -z "${UPATH[$1]:-}" ] && [ -z "${SKIP[$1]:-}" ]; }   # does this tool still have to be installed?
 
 # check the executables the user gave
@@ -305,10 +323,10 @@ if [ "$DO_ENV" = 1 ] && [ -n "$CONDA" ]; then
   want minimap2 && conda_pkgs+=("minimap2")
   want raxmlng  && conda_pkgs+=("raxml-ng")
   want mrbayes  && conda_pkgs+=("mrbayes")
-  want kraken2  && conda_pkgs+=("kraken2")
   want quast    && conda_pkgs+=("quast")
   want gfastats && conda_pkgs+=("gfastats")
   want inspector && conda_pkgs+=("inspector")
+  want seqkit   && conda_pkgs+=("seqkit")
   ENVFILE="$PREFIX/environment.generated.yml"
   if [ "$DRY" = 0 ]; then
     { echo "name: ${ENV_NAME:-ONTrEase}"; echo "channels:"; echo "  - conda-forge"; echo "  - bioconda"; echo "  - nodefaults"; echo "dependencies:"
@@ -380,6 +398,7 @@ fb_pod5()     { fb_pip pod5 pod5 pod5; }
 fb_nanofilt() { fb_pip nanofilt NanoFilt NanoFilt; }
 fb_quast()    { fb_pip quast quast quast.py; }
 fb_gfastats() { problem "gfastats: not available from conda here and no download rule - conda install -c bioconda gfastats, or give --gfastats-path (GENOMise runs without it: --skip-gfastats)"; return 1; }
+fb_seqkit() { problem "seqkit: not available from conda here - conda install -c bioconda seqkit (https://bioinf.shenwei.me/seqkit/), or give --seqkit-path (needed only by GENOMise --contam-fasta)"; return 1; }
 fb_inspector() { problem "inspector.py: not available from conda here - conda install -c bioconda inspector (https://github.com/ChongLab/Inspector), or give --inspector-path (GENOMise: --skip-inspector)"; return 1; }
 fb_minimap2() {  # precompiled binary from the minimap2 release page
   local d="$PREFIX/minimap2-$MINIMAP2_VERSION" tb="$PREFIX/minimap2-$MINIMAP2_VERSION.tar.bz2"
@@ -416,18 +435,6 @@ fb_mrbayes() {   # built from source (without BEAGLE / MPI)
     else tail -5 "$PREFIX/build_mrbayes.log" >&2; problem "MrBayes build failed (log: $PREFIX/build_mrbayes.log; needs autoconf, make, g++) - install it with conda (bioconda mrbayes) or give --mrbayes-path"; return 1; fi
   fi
   TPATH[mrbayes]="$d/bin/mb"
-}
-fb_kraken2() {   # built from source with Kraken2's own install script
-  local d="$PREFIX/kraken2-$KRAKEN2_VERSION" tb="$PREFIX/kraken2-$KRAKEN2_VERSION.tar.gz" src
-  if [ ! -x "$d/bin/kraken2" ]; then
-    need_cc Kraken2 kraken2 || return 1
-    try_fetch "https://github.com/DerrickWood/kraken2/archive/refs/tags/v$KRAKEN2_VERSION.tar.gz" "$tb" \
-      || { problem "Kraken2 download failed - check --kraken2-version or give --kraken2-path"; return 1; }
-    src="$d.src"; rm -rf "$src" "$d"; unpack "$tb" "$src" || { problem "Kraken2 unpack failed"; return 1; }
-    if ( cd "$src" && ./install_kraken2.sh "$d/bin" ) >"$PREFIX/build_kraken2.log" 2>&1; then rm -rf "$src" "$tb"
-    else tail -5 "$PREFIX/build_kraken2.log" >&2; problem "Kraken2 build failed (log: $PREFIX/build_kraken2.log) - install it with conda (bioconda kraken2) or give --kraken2-path"; return 1; fi
-  fi
-  TPATH[kraken2]="$d/bin/kraken2"
 }
 fb_blast() {     # precompiled binaries from NCBI
   local d="$PREFIX/ncbi-blast-$BLAST_VERSION" tb="$PREFIX/ncbi-blast-$BLAST_VERSION.tar.gz"
@@ -525,7 +532,7 @@ resolve_tool() {  # resolve_tool KEY  ->  TPATH[KEY]
   [ -z "${TPATH[$k]:-}" ] || info "$c: ${TPATH[$k]}"
 }
 
-say "Tools: samtools, NanoFilt, BLAST+, Flye, MAFFT, FastME, CD-HIT, pod5, minimap2, RAxML-NG, MrBayes, Kraken2, QUAST, gfastats, Inspector"
+say "Tools: samtools, NanoFilt, BLAST+, MAFFT, FastME, CD-HIT, pod5, RAxML-NG, MrBayes"
 for k in "${TOOL_KEYS[@]}"; do resolve_tool "$k"; done
 
 # ------------------------------------------------------------------ Dorado
@@ -581,7 +588,29 @@ if [ "$DO_PORECHOP" = 1 ]; then
   PORECHOP_DIR="$PD"
   if [ "$DRY" = 1 ]; then :
   elif [ -x "$PD/bin/porechop" ] && PATH="${ENV_PREFIX:+$ENV_PREFIX/bin:}$PATH" "$PD/bin/porechop" --version >/dev/null 2>&1; then info "porechop works: $PD/bin/porechop"
-  else PORECHOP_DIR=""; problem "porechop is not usable (see above). cleanreads can run without it:  --set USE_PORECHOP=0   (or fix and rerun ./install.sh --skip-env --skip-dorado --skip-megan)"; fi
+  else PORECHOP_DIR=""; problem "porechop is not usable (see above). cleanreads can run without it:  --set USE_PORECHOP=0   (or fix and rerun ./install.sh --skip-env --skip-dorado)"; fi
+fi
+
+# ------------------------------------------------------------------ MEGAN
+MEGAN_DIR=""
+if [ "$DO_MEGAN" = 1 ]; then
+  say "MEGAN Community Edition $MEGAN_VERSION"
+  MEGAN_DIR="$PREFIX/megan"
+  if [ -x "$MEGAN_DIR/tools/blast2rma" ]; then info "already installed: $MEGAN_DIR"
+  else
+    I="MEGAN_Community_unix_${MEGAN_VERSION//./_}.sh"
+    if try_fetch "$MEGAN_URL_BASE/$I" "$PREFIX/$I"; then
+      [ "$DRY" = 1 ] || chmod +x "$PREFIX/$I"
+      info "running the MEGAN installer unattended"
+      if [ "$DRY" = 1 ]; then info "(dry run) sh $PREFIX/$I -q -dir $MEGAN_DIR"
+      elif ! sh "$PREFIX/$I" -q -dir "$MEGAN_DIR"; then
+        problem "unattended MEGAN install failed. Run it by hand:  sh $PREFIX/$I -c   and choose the folder: $MEGAN_DIR"
+      fi
+    else
+      problem "MEGAN download failed - continuing. Install MEGAN yourself and set MEGAN_DIR in the config (or rerun with --megan-dir /path/to/megan)."
+    fi
+  fi
+  [ "$DRY" = 1 ] || [ -x "$MEGAN_DIR/tools/blast2rma" ] || { problem "$MEGAN_DIR/tools/blast2rma not found yet - fix this before running megan"; MEGAN_DIR=""; }
 fi
 
 # ------------------------------------------------------------------ NT
@@ -616,9 +645,8 @@ fi
 say "Next steps"
 CONF="$HERE/config/ONTrEase.conf"
 info "1. Edit $CONF and set:"
-[ -n "$BLAST_DB" ]   || info "     BLAST_DB=/path/to/nt                      (local NCBI NT; or rerun with --with-nt DIR; see the README)"
+[ -n "$BLAST_DB" ]   || info "     BLAST_DB=/path/to/nt                      (local NCBI NT; or rerun with --with-nt DIR)"
 info "     (KIT_NAME can also be given per run with --kit; MIN_Q, MIN_LEN, BLAST_THREADS ... are optional)"
 info "2. Check the installation:   $HERE/bin/ONTrEase check"
 info "3. Run:                      $HERE/bin/ONTrEase basecalling-cleanreads-TrEase -i /path/to/pod5 -o /path/to/results --kit SQK-NBD114-24 --blast-db /path/to/nt"
-info "   Trees: FastME (default); --tree fastme,raxml-ng,mrbayes adds RAxML-NG and MrBayes and writes the support values of all onto one tree."
 if [ "$DRY" = 0 ]; then "$HERE/bin/ONTrEase" check || true; fi

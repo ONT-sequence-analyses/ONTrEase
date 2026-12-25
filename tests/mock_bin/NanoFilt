@@ -175,6 +175,30 @@ if tool == "NanoFilt":
             print(f"{h}\n{s}\n+\n{q}")
     sys.exit(0)
 
+if tool == "seqkit" and a[0] == "grep":          # seqkit grep [-v] -f IDS FILE  (IDs = first word of the header), result on stdout
+    if os.environ.get("MOCK_SEQKIT_ARGS"): open(os.environ["MOCK_SEQKIT_ARGS"], "a").write(" ".join(a) + "\n")
+    if os.environ.get("MOCK_SEQKIT_FAIL"): sys.exit("mock seqkit: simulated failure")
+    inv = "-v" in a; ids = {l.strip() for l in open(a[a.index("-f") + 1]) if l.strip()}
+    src = [x for x in a[1:] if os.path.isfile(x) and x != a[a.index("-f") + 1]][-1]
+    import gzip
+    fh = gzip.open(src, "rt") if src.endswith(".gz") else open(src)
+    first = fh.read(1); fh.seek(0)
+    if first == "@":
+        while True:
+            h = fh.readline()
+            if not h: break
+            rec = h + fh.readline() + fh.readline() + fh.readline()
+            if (h[1:].split()[0] in ids) != inv: sys.stdout.write(rec)
+    else:
+        rec, keep = "", None
+        for line in fh:
+            if line.startswith(">"):
+                if rec and keep: sys.stdout.write(rec)
+                rec = line; keep = (line[1:].split()[0] in ids) != inv
+            else: rec += line
+        if rec and keep: sys.stdout.write(rec)
+    sys.exit(0)
+
 if tool == "seqkit":
     assert a[0] == "stats"
     out = a[a.index("-o") + 1]; files = [x for x in a[1:] if x.endswith(".fastq")]
@@ -405,7 +429,7 @@ if tool == "fastme":
     open(g("-o"), "w").write(t + "\n"); sys.exit(0)
 
 # ----------------------------------------------------------------------------------------------------------------
-# tools added for ONTanalyzer 1.0.0: minimap2, kraken2, quast.py, gfastats, inspector.py, busco, raxml-ng, mb
+# tools added for ONTanalyzer 1.0.0: minimap2, quast.py, gfastats, inspector.py, busco, raxml-ng, mb
 # ----------------------------------------------------------------------------------------------------------------
 def fa_records(path):
     import gzip
@@ -432,6 +456,11 @@ if tool == "minimap2":
     #   *mito*  -> the whole sequence, identity 0.97, on a reference called mito|... (or containing 'mito')
     #   *chlo*  -> same with chlo
     #   *numt*  -> only 40 % of the read on the mito reference (identity 0.95)   (a nuclear copy of organelle DNA)
+    if "-d" in a:                                       # minimap2 -x map-ont -d OUT.mmi REF.fa : the 'index' is a copy of the FASTA
+        import shutil
+        if os.environ.get("MOCK_MINIMAP2_ARGS"): open(os.environ["MOCK_MINIMAP2_ARGS"], "a").write(" ".join(a) + "\n")
+        if os.environ.get("MOCK_MINIMAP2_INDEXFAIL"): sys.exit("mock minimap2: simulated index failure")
+        shutil.copy(a[-1], a[a.index("-d") + 1]); sys.exit(0)
     pos, i = [], 0
     while i < len(a):
         if a[i] in ("-x", "-t", "-k", "-w", "-N", "-f", "-r", "-g", "-z", "-A", "-B", "-O", "-E", "-s", "-u", "-I"): i += 2; continue
@@ -444,9 +473,25 @@ if tool == "minimap2":
     def pick(kind):
         c = [r for r in refs if r[0].startswith(kind + "|")] or [r for r in refs if kind in r[0]]
         return c[0] if c else None
+    # contaminant tests (--contam-fasta), driven by the read NAME, on the first / second sequence of the contaminant FASTA:
+    #   *cfull*  whole read, identity 0.95, MAPQ 60   -> removed          *cpart*  30 % of the read -> kept
+    #   *clow*   whole read, identity 0.70            -> kept (identity)  *cmapq*  whole read, MAPQ 5 -> kept
+    #   *cmulti* two hits of 30 % each (two contaminant sequences) -> removed    *cnoc*  whole read, but PAF 10/11 are anchor counts (only exact with -c)
+    withc = "-c" in a
     for q, sq in fa_records(qry):
         L = len(sq)
-        for kind in ("mito", "chlo", "numt"):
+        hits = []
+        if "cfull" in q: hits = [(0, L, 0.95, 60)]
+        elif "cpart" in q: hits = [(0, int(L * 0.3), 0.95, 60)]
+        elif "clow" in q: hits = [(0, L, 0.70, 60)]
+        elif "cmapq" in q: hits = [(0, L, 0.95, 5)]
+        elif "cmulti" in q: hits = [(0, int(L * 0.3), 0.95, 60, 0), (int(L * 0.5), int(L * 0.8), 0.95, 60, 1)]
+        elif "cnoc" in q: hits = [(0, L, 0.95 if withc else 0.40, 60)]
+        for h in hits:
+            t = refs[h[4] if len(h) > 4 and len(refs) > h[4] else 0]
+            span = h[1] - h[0]; mt = int(span * h[2])
+            print("\t".join(map(str, [q, L, h[0], h[1], "+", t[0], t[1], 0, min(span, t[1]), mt, span, h[3]])))
+        for kind in (() if hits else ("mito", "chlo", "numt")):
             if kind in q:
                 t = pick("mito" if kind == "numt" else kind)
                 if not t: break
@@ -455,22 +500,6 @@ if tool == "minimap2":
                 blk = span; mt = int(blk * ident)
                 print("\t".join(map(str, [q, L, 0, span, "+", t[0], t[1], 0, span, mt, blk, 60])))
                 break
-    sys.exit(0)
-
-if tool == "kraken2":
-    g = lambda f: a[a.index(f) + 1]
-    if os.environ.get("MOCK_KRAKEN_ARGS"): open(os.environ["MOCK_KRAKEN_ARGS"], "a").write(" ".join(a) + "\n")
-    if os.environ.get("MOCK_KRAKEN_FAIL"): sys.exit("mock kraken2: simulated failure")
-    reads = a[-1]
-    with open(g("--output"), "w") as fo, open(g("--report"), "w") as fr:
-        n = 0
-        for q, sq in fa_records(reads):
-            n += 1
-            if "bact" in q: fo.write(f"C\t{q}\tEscherichia coli (taxid 562)\t{len(sq)}\t562:5\n")
-            elif "arch" in q: fo.write(f"C\t{q}\tMethanobrevibacter smithii (taxid 2173)\t{len(sq)}\t2173:5\n")
-            elif "human" in q: fo.write(f"C\t{q}\tHomo sapiens (taxid 9606)\t{len(sq)}\t9606:5\n")
-            else: fo.write(f"U\t{q}\t0\t{len(sq)}\t0:5\n")
-        fr.write(f"100.00\t{n}\t0\tR\t1\troot\n")
     sys.exit(0)
 
 if tool == "quast.py":

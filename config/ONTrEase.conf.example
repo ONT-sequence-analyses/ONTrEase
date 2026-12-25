@@ -25,7 +25,7 @@
 #THREADS=32                       # default: all available cores
 
 # ---------------------------------------------------------------- input folders (nested folders)
-# Every folder at any depth that directly holds the first module's input files (.pod5, BAM/FASTQ, FASTA/FASTQ, *.xml) is analysed on its own;
+# Every folder at any depth that directly holds the first module's input files (.pod5, BAM/FASTQ, FASTA/FASTQ) is analysed on its own;
 # results go to <output>/<path below -i>/ (unit_map.tsv lists them). Folders called *_fail, *_skip, unclassified* and hidden folders are skipped.
 #INCLUDE_FAIL_SKIP=1              # also analyse *_fail / *_skip folders (or --include-fail-skip)
 #FLAT=1                           # cleanreads onwards: ONE run, one sample per sub-folder, as before (or --flat); not for basecalling
@@ -51,13 +51,21 @@ MIN_GC=0.01                       # minimum GC fraction
 MAX_GC=0.99                       # maximum GC fraction
 #CLEAN_POOL=1                     # loose files of the input folder are ONE sample instead of one sample per file
 
-# ---------------------------------------------------------------- which reads are used (TrEase)
-# Default when you set none of the three: ALL reads are used. Use at most ONE below 100
+# ---------------------------------------------------------------- which reads are blasted (TrEase)
+# Default when you set none of the three: TrEase blasts ALL reads.
+# Setting any of them (even =100 for all reads) replaces that default. Use at most ONE below 100
 # (or the options --bestQ-percent / --longest-percent / --random-percent).
 #BEST_Q_PERCENT=50                # best X % by mean read quality (FASTQ input only; after cleanreads the FASTQ is used automatically)
 #LONGEST_PERCENT=50               # longest X % of the reads (FASTA or FASTQ)
 #RANDOM_PERCENT=100               # random X % of the reads (FASTA or FASTQ); 100 = all reads
 SUBSET_SEED=1                     # seed of the random subset
+
+# ---------------------------------------------------------------- TrEase: the BLAST search
+#BLAST_DB=/path/to/blastdb/nt     # local database prefix (e.g. .../nt  -> nt.00.nin ...); or --blast-db
+BLAST_THREADS=4                   # blastn threads; or --blast-threads
+BLAST_MAX_TARGET_SEQS=10
+BLAST_EVALUE=10e-30
+#BLAST_EXTRA=""
 
 # ---------------------------------------------------------------- TrEase (uses BLAST_DB, BLAST_THREADS, BLAST_EVALUE, BLAST_EXTRA from above)
 PHY_FLANK_PERCENT=5               # subject sequence kept on each side of the aligned region, % of the query length
@@ -77,10 +85,3 @@ MRBAYES_NGEN=5000000              # generations (--mrbayes-ngen)
 MRBAYES_BURNIN=0.30               # burn-in fraction, 0.30 or 30 (--mrbayes-burnin)
 #MRBAYES_NRUNS=2  MRBAYES_NCHAINS=4  MRBAYES_SAMPLEFREQ=1000  MRBAYES_EXTRA=""   # ASDSF > 0.01 gives a convergence warning
 #PHY_MAX_SEQS_WARN=3000           # warn when more sequences than this go into the alignment
-
-# ---------------------------------------------------------------- the BLAST search used by TrEase
-#BLAST_DB=/path/to/blastdb/nt     # local database prefix (e.g. .../nt  -> nt.00.nin ...); or --blast-db
-BLAST_THREADS=4                   # blastn threads; or --blast-threads
-BLAST_MAX_TARGET_SEQS=10
-BLAST_EVALUE=10e-30
-#BLAST_EXTRA=""

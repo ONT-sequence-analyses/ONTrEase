@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests of install.sh with a stand-in conda (mamba) and stand-in tools: no network, nothing is downloaded or built.
-# Checks the choice "your executable / conda / skip", the config file, the BUSCO environment of its own, the install record and --dry-run.
+# Checks the choice "your executable / conda / skip", the config file, the install record and --dry-run.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; SRC="$HERE/.."
 T=$(mktemp -d); trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT
@@ -12,13 +12,12 @@ cat > "$T/bin/mamba" <<STUB
 echo "mamba \$*" >> $T/calls.log
 if [ "\$1" = env ] && { [ "\$2" = create ] || [ "\$2" = update ]; }; then
   [ -n "\${STUB_FAIL:-}" ] && { echo "stub: solver failed" >&2; exit 1; }
-  [ -n "\${STUB_FAIL_BUSCO:-}" ] && grep -q busco "\${@: -1}" && { echo "stub: busco solver failed" >&2; exit 1; }
   while [ \$# -gt 0 ]; do case "\$1" in -p) d="\$2";; -n) d="$T/named_\$2";; -f) y="\$2";; esac; shift; done
   mkdir -p "\$d/bin"; cp "\$y" "$T/yaml.\$(basename "\$d")"
   printf '#!/usr/bin/env bash\nif [ "\$1" = -m ] && [ "\$2" = pip ]; then touch "\$(dirname "\$0")/pod5"; chmod +x "\$(dirname "\$0")/pod5"; fi\n' > "\$d/bin/python"; chmod +x "\$d/bin/python"
   for pkg in \$(grep -oE '^  - [A-Za-z0-9_.-]+' "\$y" | awk '{print \$2}'); do
     case "\$pkg" in python) continue;; blast) names="blastn blastdbcmd update_blastdb.pl";; nanofilt) names=NanoFilt;; cd-hit) names=cd-hit-est;;
-      raxml-ng) names=raxml-ng;; mrbayes) names=mb;; quast) names=quast.py;; inspector) names=inspector.py;; *) names="\$pkg";; esac
+      raxml-ng) names=raxml-ng;; mrbayes) names=mb;; *) names="\$pkg";; esac
     for n in \$names; do printf '#!/usr/bin/env bash\necho "\$n from conda"\n' > "\$d/bin/\$n"; chmod +x "\$d/bin/\$n"; done
   done
 fi
@@ -34,51 +33,55 @@ run() {  # run NAME args...  (a fresh copy of the package so the real config is 
   ( cd "$T/b$n" && PATH="$T/bin:/usr/bin:/bin" ./install.sh --prefix "$T/b$n/tools" --skip-tool dorado --skip-tool porechop "$@" > "$T/out$n.txt" 2>&1 ); echo "rc=$?" >> "$T/out$n.txt"
 }
 
-
-echo "A: conda ok; some programs given by the user"
-run A --samtools-path "$T/own/samtools" --mafft-path "$T/own/mafft" --blast-path "$T/ownblast" --mrbayes-path "$T/own/mb"
+echo "A: conda ok; samtools, mafft, mrbayes and blast given by the user"
+run A --samtools-path "$T/own/samtools" --mafft-path "$T/own/mafft" --mrbayes-path "$T/own/mb" --blast-path "$T/ownblast"
 CONF="$T/bA/config/ONTrEase.conf"; Y="$T/yaml.env"
 ck "rc 0" 'grep -q "rc=0" $T/outA.txt'
-ck "the programs you gave are not in the environment file" '! grep -qE "samtools|mafft|blast|mrbayes" $Y'
-ck "conf: your programs are written to the config" 'grep -qx "SAMTOOLS_BIN=$T/own/samtools" $CONF && grep -qx MAFFT_BIN=$T/own/mafft $CONF && grep -qx MRBAYES_BIN=$T/own/mb $CONF && grep -qx BLASTN_BIN=$T/ownblast/blastn $CONF'
-ck "env yaml has nanofilt fastme cd-hit raxml-ng" 'for p in nanofilt fastme cd-hit raxml-ng; do grep -q "$p" $Y || exit 1; done'
-ck "the tools of the other pipelines are NOT installed" '! grep -qE "flye|minimap2|kraken2|quast|gfastats|inspector|busco" $Y'
-ck "no BUSCO environment" '[ ! -e $T/bA/tools/env_busco ] && ! grep -q BUSCO $CONF | grep -q ENV_BIN'
+ck "env yaml has none of the tools the user gave" '! grep -qE "mafft|samtools|mrbayes|blast" $Y'
+ck "env yaml still has the others" '( for p in nanofilt fastme cd-hit raxml-ng; do grep -q "$p" $Y || exit 1; done )'
+ck "conf *_BIN = the user's executables" 'grep -qx "SAMTOOLS_BIN=$T/own/samtools" $CONF && grep -qx "MAFFT_BIN=$T/own/mafft" $CONF && grep -qx "MRBAYES_BIN=$T/own/mb" $CONF'
+ck "conf BLASTN/BLASTDBCMD/UPDATE_BLASTDB own" 'grep -qx "BLASTN_BIN=$T/ownblast/blastn" $CONF && grep -qx "BLASTDBCMD_BIN=$T/ownblast/blastdbcmd" $CONF && grep -qx "UPDATE_BLASTDB_BIN=$T/ownblast/update_blastdb.pl" $CONF'
 for v in "FASTME_BIN:fastme" "CDHIT_BIN:cd-hit-est" "NANOFILT_BIN:NanoFilt" "RAXMLNG_BIN:raxml-ng"; do
   ck "conf ${v%%:*} from the environment" 'grep -qx "${v%%:*}=$T/bA/tools/env/bin/${v#*:}" $CONF'
 done
-ck "conf BLASTDBCMD / UPDATE_BLASTDB from the folder you gave" 'grep -qx "BLASTDBCMD_BIN=$T/ownblast/blastdbcmd" $CONF && grep -qx "UPDATE_BLASTDB_BIN=$T/ownblast/update_blastdb.pl" $CONF'
-ck "--with-nt is available" 'cd $T/bA && ./install.sh --help | grep -q "with-nt"'
-ck "the example settings of TrEase follow the managed block" 'grep -q "PHY_TREE_METHODS" $CONF && grep -q "BLAST_EVALUE" $CONF'
-ck "no MEGAN anywhere in the installer output or config" '! grep -qi megan $T/outA.txt && ! grep -qi megan $CONF'
-ck "POD5_BIN (pip into env)" 'grep -qx "POD5_BIN=$T/bA/tools/env/bin/pod5" $CONF'
-ck "ENV_BIN" 'grep -qx "ENV_BIN=$T/bA/tools/env/bin" $CONF'
+ck "conf POD5_BIN (pip into env)" 'grep -qx "POD5_BIN=$T/bA/tools/env/bin/pod5" $CONF'
+ck "conf ENV_BIN"               'grep -qx "ENV_BIN=$T/bA/tools/env/bin" $CONF'
+ck "the config is still complete (example settings follow the managed block)" 'grep -q "THREADS" $CONF'
 ck "install record exists with the package folder" 'grep -qx "bundle=$T/bA" $T/bA/tools/.ONTrEase_install'
+ck "nothing from the other packages in the environment (no flye, minimap2, quast, busco, ...)" '! grep -qE "flye|minimap2|quast|busco|gfastats|inspector|seqkit" $Y'
 
-echo "C: conda solve fails -> no crash, config written, problems listed"
-STUB_FAIL=1 run C --skip-tool pod5
-ck "rc 0 and the problem is reported" 'grep -q "rc=0" $T/outC.txt && grep -q "conda environment creation failed" $T/outC.txt'
-ck "config written anyway" '[ -f $T/bC/config/ONTrEase.conf ]'
+echo "B: conda solve fails -> no crash, config written, problems listed"
+STUB_FAIL=1 run B --skip-tool samtools --skip-tool nanofilt --skip-tool blast --skip-tool mafft --skip-tool fastme --skip-tool cdhit --skip-tool pod5 --skip-tool raxmlng --skip-tool mrbayes
+ck "rc 0" 'grep -q "rc=0" $T/outB.txt'
+ck "conda failure reported as a problem" 'grep -q "conda environment creation failed" $T/outB.txt'
+ck "config written anyway" '[ -f $T/bB/config/ONTrEase.conf ]'
+
+echo "C: --skip-tool for everything: nothing to install"
+run C --skip-env --skip-tool samtools --skip-tool nanofilt --skip-tool blast --skip-tool mafft --skip-tool fastme --skip-tool cdhit --skip-tool pod5 --skip-tool raxmlng --skip-tool mrbayes
+ck "rc 0" 'grep -q "rc=0" $T/outC.txt'
+ck "no *_BIN lines" '! grep -qE "^[A-Z0-9]+_BIN=" $T/bC/config/ONTrEase.conf'
 
 echo "D: bad paths"
 run D --mafft-path "$T/own/nonexistent"
-ck "stops with a clear message" 'grep -q "not an executable" $T/outD.txt'
+ck "stops with a clear message" 'grep -q "mafft-path: not an executable" $T/outD.txt'
+run D2 --blast-path "$T/own"
+ck "blast folder without blastn rejected" 'grep -q "no executable blastn" $T/outD2.txt'
 
-echo "E: other pipelines' options are unknown to the installer"
-run E --megan-dir "$T/own"
-ck "--megan-dir refused" 'grep -q "unknown option" $T/outE.txt'
-run E2 --flye-path "$T/own/mafft"
-ck "--flye-path refused" 'grep -q "unknown option" $T/outE2.txt'
+echo "E: dry run writes nothing"
+run E --dry-run
+ck "rc 0; no env, no yaml, no record" 'grep -q "rc=0" $T/outE.txt && [ ! -e $T/bE/tools/env ] && [ ! -e $T/bE/tools/environment.generated.yml ] && [ ! -e $T/bE/tools/.ONTrEase_install ]'
 
-echo "F: dry run writes nothing; unknown --skip-tool"
-run F --dry-run
-ck "rc 0; no env, no yaml, no record" 'grep -q "rc=0" $T/outF.txt && [ ! -e $T/bF/tools/env ] && [ ! -e $T/bF/tools/environment.generated.yml ] && [ ! -e $T/bF/tools/.ONTrEase_install ]'
-run F2 --skip-tool nosuch
-ck "rejected" 'grep -q "unknown tool" $T/outF2.txt'
+echo "F: unknown --skip-tool; the tool names of this package are accepted; names of other packages are not"
+run F --skip-tool nosuch
+ck "rejected" 'grep -q "unknown tool" $T/outF.txt'
+run F1 --skip-tool flye
+ck "a tool of another package (flye) is rejected" 'grep -q "unknown tool" $T/outF1.txt'
+run F2 --skip-tool samtools --skip-tool nanofilt --skip-tool blast --skip-tool mafft --skip-tool fastme --skip-tool cdhit --skip-tool pod5 --skip-tool raxmlng --skip-tool mrbayes
+ck "all tool names of this package are accepted" 'grep -q "rc=0" $T/outF2.txt'
 
-echo "G: named environments (--env-name) and --link-bin are recorded"
+echo "G: named environment (--env-name) and --link-bin are recorded"
 run G --env-name myenv --link-bin "$T/linkdir" --skip-tool pod5
-ck "named env created by name" 'grep -q "env create" $T/calls.log && grep -q -- "-n myenv" $T/calls.log'
+ck "named env created by name" 'grep -q "env create" $T/calls.log && grep -q -- "-n myenv " $T/calls.log'
 ck "record has the env name and the link" 'R=$T/bG/tools/.ONTrEase_install; grep -qx "env_name=myenv" $R && grep -qx "link_bin=$T/linkdir/ONTrEase" $R'
 ck "link made" '[ -L $T/linkdir/ONTrEase ]'
 

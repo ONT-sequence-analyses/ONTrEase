@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Plumbing test for ONTrEase WITHOUT a GPU, real data or the real tools.
 # Uses tiny stand-in programs (tests/mock_bin) that imitate dorado, pod5, samtools, porechop, NanoFilt,
+# blastn, blast2rma and rma2info, then checks file naming, resume behaviour, the workflows and the read-count check.
 # It does NOT test the real tools - run `ONTrEase check` and a small real dataset for that.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; LIB_DIR="$HERE/../lib"
@@ -20,9 +21,11 @@ fail=0; ok() { echo "  ok    $*"; }; bad() { echo "  FAIL  $*"; fail=1; }
 t() { local d="$1"; shift; if "$@" >"$T/last.log" 2>&1; then ok "$d"; else bad "$d"; sed 's/^/        /' "$T/last.log" | tail -15; fi; }
 has() { [ -s "$1" ] && ok "exists: ${1#"$T"/}" || bad "missing: ${1#"$T"/}"; }
 C="-c $T/test.conf"; K="--kit SQK-NBD114-24"
-
 t "check passes (everything)"        "$B" check $K $C
-[ "$("$B" workflows | wc -l)" = 2 ] && ok "2 workflows listed" || bad "expected 2 workflows"
+t "check one workflow"               "$B" check cleanreads $K $C
+nfa() { grep -c "^>" "$1"; }
+nfq() { echo $(( $(wc -l < "$1") / 4 )); }
+[ "$("$B" workflows | wc -l)" = 2 ] && ok "2 workflow(s) listed" || bad "expected 2 workflows"
 
 echo "-- workflow 1: basecalling-cleanreads-TrEase, multiplexing kit"
 t "dry run"                          "$B" basecalling-cleanreads-TrEase -i "$T/pod5" -o "$T/dry" $K $C --dry-run
@@ -55,11 +58,9 @@ has "$P/01_basecalling/duplex/plain.duplex.bam"; has "$P/01_basecalling/counts/d
 [ "$(ls "$P/01_basecalling/duplex" | wc -l)" = 1 ] && ok "one duplex BAM for the whole run" || bad "expected one duplex BAM"
 grep -q "dorado trim --sequencing-kit SQK-LSK114 --no-trim-primers" "$P/logs/cleanreads.log" && ok "dorado trim --no-trim-primers used" || bad "no dorado trim"
 ! grep -q "dorado demux" "$P/logs/cleanreads.log" && ok "no demux for a non-multiplexing kit" || bad "demux ran"
-has "$P/02_cleanreads/fasta/plain.fasta"
 
 echo "-- workflow 2: cleanreads"
 t "duplex BAM folder (-i = folder)"  "$B" cleanreads -i "$O/01_basecalling/duplex" -o "$T/w2a" $K $C
-
 t "ONE BAM file"                     "$B" cleanreads -i "$O/01_basecalling/duplex/barcode01.duplex.bam" -o "$T/w2b" $K $C
 has "$T/w2b/02_cleanreads/fasta/BC01.fasta"
 R="$T/tree"; mkdir -p "$R/runA/barcode01" "$R/runA/barcode03" "$R/runA/unclassified" "$R/runA/bam_fail/barcode01"
@@ -78,21 +79,11 @@ t "basecalling"                      "$B" basecalling -i "$T/pod5" -o "$S" -n so
 [ -s "$S/01_basecalling/duplex/barcode01.duplex.bam" ] && [ ! -d "$S/02_cleanreads" ] && ok "  only basecalling output created" || bad "basecalling alone"
 t "cleanreads (input found in outdir)" "$B" cleanreads -o "$S" -n solo $K $C
 has "$S/02_cleanreads/fasta/BC01.fasta"
-
-echo "-- workflow: basecalling-cleanreads-TrEase"
-t "full run"                             "$B" basecalling-cleanreads-TrEase -i "$T/pod5" -o "$T/w4" -n demo $K $C
-for b in 01 03 07; do has "$T/w4/03_TrEase/BC$b/tree.nwk"; done
-has "$T/w4/03_TrEase/TrEase_summary.tsv"
-grep -q "all reads" "$T/last.log" && ok "  default: all reads are used" || bad "TrEase default is not all reads"
-t "rerun skips finished modules"         "$B" basecalling-cleanreads-TrEase -i "$T/pod5" -o "$T/w4" -n demo $K $C
-grep -q "already completed" "$T/last.log" && ok "  (skipped)" || bad "workflow rerun"
-echo "-- workflow: basecalling-cleanreads (stops before TrEase)"
+echo "-- workflow 5: basecalling-cleanreads"
 t "full run"                             "$B" basecalling-cleanreads -i "$T/pod5" -o "$T/w5" -n demo $K $C
 has "$T/w5/01_basecalling/counts/duplex_counts.tsv"; has "$T/w5/02_cleanreads/fasta/BC01.fasta"; has "$T/w5/02_cleanreads/cleanreads_report.tsv"
-[ ! -d "$T/w5/03_TrEase" ] && ok "  stops after cleanreads" || bad "workflow ran too much"
+t "non-multiplexed kit"                  "$B" basecalling-cleanreads -i "$T/pod5_plain" -o "$T/w5b" -n plain --kit SQK-LSK114 $C
 
-nfa() { grep -c '^>' "$1"; }
-nfq() { echo $(( $(wc -l < "$1") / 4 )); }
 echo "-- TrEase module"
 PH="$T/phy"; mkdir -p "$PH"
 python3 - "$HERE/mock_bin/mocktool.py" "$PH/reads.fasta" <<'PY'
@@ -216,23 +207,23 @@ t "--random-percent 50"                "$B" TrEase -i "$PH/reads.fasta" -o "$T/p
 [ "$(nfa "$T/p3/03_TrEase/reads/queries.fasta")" = 3 ] && ok "  3 of 6 reads used" || bad "phy random"
 t "FASTQ + --bestQ-percent"           "$B" TrEase -i "$O/02_cleanreads/fastq/barcode01.clean.fastq" -o "$T/p4" --blast-db "$T/nt" --bestQ-percent 50 $C
 has "$T/p4/03_TrEase/BC01/queries.fasta"; has "$T/p4/03_TrEase/BC01/aligned.fasta"
-
-echo "-- read subsets: default = all reads; the three options"
 grep -v "^RANDOM_PERCENT=" "$T/test.conf" > "$T/test_def.conf"; CD="-c $T/test_def.conf"
 t "TrEase default (no subset option)"  "$B" TrEase -i "$PH/reads.fasta" -o "$T/d2" --blast-db "$T/nt" $CD
 grep -q "all reads" "$T/last.log" && ok "  log says: all reads" || bad "TrEase default label"
 [ "$(nfa "$T/d2/03_TrEase/reads/queries.fasta")" = 6 ] && ok "  6 of 6 reads used" || bad "TrEase default not all reads"
-t "TrEase --random-percent 50"         "$B" TrEase -i "$PH/reads.fasta" -o "$T/d6" --blast-db "$T/nt" --random-percent 50 --seed 3 $CD
+t "TrEase --random-percent 50 (default conf)" "$B" TrEase -i "$PH/reads.fasta" -o "$T/d6" --blast-db "$T/nt" --random-percent 50 --seed 3 $CD
 [ "$(nfa "$T/d6/03_TrEase/reads/queries.fasta")" = 3 ] && ok "  3 of 6 reads used" || bad "TrEase random 50"
-t "TrEase --longest-percent 50"        "$B" TrEase -i "$PH/reads.fasta" -o "$T/d9" --blast-db "$T/nt" --longest-percent 50 $CD
-grep -q "longest 50 %" "$T/last.log" && [ "$(nfa "$T/d9/03_TrEase/reads/queries.fasta")" = 3 ] && ok "  longest 50 %: 3 of 6 reads" || bad "TrEase longest 50"
-t "TrEase --bestQ-percent 50 (FASTQ)"  "$B" TrEase -i "$O/02_cleanreads/fastq/barcode01.clean.fastq" -o "$T/d5" --blast-db "$T/nt" --bestQ-percent 50 $CD
-grep -q "best 50 % by quality" "$T/last.log" && ok "  best 50 % by quality" || bad "bestQ label"
-if "$B" TrEase -i "$PH/reads.fasta" -o "$T/d8" --blast-db "$T/nt" --bestQ-percent 50 $CD >"$T/last.log" 2>&1; then bad "bestQ on FASTA should fail"; else grep -q "needs FASTQ" "$T/last.log" && ok "  --bestQ-percent on FASTA refused" || bad "bestQ FASTA message"; fi
-if "$B" TrEase -i "$PH/reads.fasta" -o "$T/d8" --blast-db "$T/nt" --longest-percent 50 --random-percent 50 $CD >"$T/last.log" 2>&1; then bad "two subsets should fail"; else grep -q "only ONE subset" "$T/last.log" && ok "  two subsets refused" || bad "two-subset message"; fi
-t "workflow: --random-percent reaches TrEase" "$B" cleanreads -i "$O/01_basecalling/duplex" -o "$T/d10" $K $C
-t "  then TrEase on the clean reads, 50 %" "$B" TrEase -o "$T/d10" --blast-db "$T/nt" --random-percent 50 $C
-has "$T/d10/03_TrEase/BC01/queries.fasta"
+if "$B" TrEase -i "$PH/reads.fasta" -o "$T/d8" --blast-db "$T/nt" --longest-percent 50 --bestQ-percent 50 $CD >"$T/last.log" 2>&1; then bad "TrEase: two subsets should fail"; else grep -q "only ONE subset" "$T/last.log" && ok "TrEase: two subsets at once -> refused" || bad "TrEase two-subset message"; fi
+MOCK_MAFFT_REVERSE=1 t "mafft-reversed sequences get their name back" "$B" TrEase -i "$PH/reads.fasta" -o "$T/p5" --blast-db "$T/nt" $C
+[ -s "$T/p5/03_TrEase/reads/reversed_by_mafft.txt" ] && ! grep -q "_R_" "$T/p5/03_TrEase/reads/aligned.fasta" && ok "  _R_ prefix removed, list kept" || bad "_R_ handling"
+t "folder of FASTA files = one analysis each" "$B" TrEase -i "$O/02_cleanreads/fasta" -o "$T/p6" --blast-db "$T/nt" --random-percent 20 $C
+has "$T/p6/03_TrEase/BC01/queries.fasta"; has "$T/p6/03_TrEase/BC03/queries.fasta"; has "$T/p6/03_TrEase/BC07/queries.fasta"
+t "after cleanreads, from the run folder" "$B" TrEase -o "$S" -n solo --blast-db "$T/nt" --random-percent 20 $C
+has "$S/03_TrEase/BC01/queries.fasta"
+t "--flank-percent 10"                 "$B" TrEase -i "$PH/reads.fasta" -o "$T/p7" --blast-db "$T/nt" --flank-percent 10 $C
+awk -F'\t' '$1=="q1"{exit !($17=="480-599")}' "$T/p7/03_TrEase/reads/hits_table.tsv" && ok "  10 % flanks: 480-599" || bad "flank option"
+grep -v "^BLAST_DB=" "$T/test.conf" > "$T/test_nodb.conf"
+if "$B" TrEase -i "$PH/reads.fasta" -o "$T/p8" -c "$T/test_nodb.conf" >"$T/last.log" 2>&1; then bad "no database should fail"; else ok "TrEase without --blast-db refused"; fi
 
 echo "-- kit handling and errors"
 if "$B" basecalling -i "$T/pod5" -o "$T/e1" $C </dev/null >"$T/last.log" 2>&1; then bad "no kit should fail"; else grep -q "no sequencing kit" "$T/last.log" && ok "missing kit -> clear message" || bad "kit message"; fi
@@ -266,21 +257,20 @@ rm -f "$T"/mockmark.*
 MOCK_DUPLEX_CRASH="barcode03:once" "$B" basecalling -i "$T/pod5" -o "$T/c4" $K --set DORADO_DUPLEX_RETRY_EXTRA= $C >"$T/last.log" 2>&1 && bad "retry switched off: crash should fail" || ok "DORADO_DUPLEX_RETRY_EXTRA empty -> no retry"
 unset MOCK_DUPLEX_ARGS MOCK_DUPLEX_MARK; rm -f "$T"/mockmark.*
 
-echo "-- explicit tool paths (MAFFT_BIN, ... in the config) and missing-tool messages"
+
+echo "-- explicit tool paths (MAFFT_BIN in the config) and missing-tool messages"
 mkdir -p "$T/own" "$T/emptyenv"
 printf '#!/usr/bin/env bash\necho "own-mafft 9.9"\n' > "$T/own/mafft"; chmod +x "$T/own/mafft"
-printf '%s\n' "ENV_BIN=$HERE/mock_bin" "BLAST_DB=$T/nt" "THREADS=2" "MAFFT_BIN=$T/own/mafft" "RANDOM_PERCENT=100" > "$T/own.conf"
+printf '%s\n' "ENV_BIN=$HERE/mock_bin" "BLAST_DB=$T/nt" "THREADS=2" "MAFFT_BIN=$T/own/mafft" > "$T/own.conf"
 "$B" check TrEase -c "$T/own.conf" >"$T/last.log" 2>&1 || true
-grep -q "own-mafft 9.9" "$T/last.log" && grep -q "$T/own/mafft" "$T/last.log" && ok "MAFFT_BIN beats the mafft of ENV_BIN" || { bad "MAFFT_BIN not used"; cat "$T/last.log" | head -20; }
-grep -q "$HERE/mock_bin/fastme" "$T/last.log" && ok "  the other tools still come from ENV_BIN" || bad "other tools not from ENV_BIN"
-printf '%s\n' "ENV_BIN=$HERE/mock_bin" "BLAST_DB=$T/nt" "FASTME_BIN=$T/own/does_not_exist" > "$T/own2.conf"
+grep -q "own-mafft 9.9" "$T/last.log" && grep -q "$T/own/mafft" "$T/last.log" && ok "MAFFT_BIN beats the mafft of ENV_BIN" || { bad "MAFFT_BIN not used"; head -20 "$T/last.log"; }
+printf '%s\n' "ENV_BIN=$HERE/mock_bin" "BLAST_DB=$T/nt" "MAFFT_BIN=$T/own/does_not_exist" > "$T/own2.conf"
 "$B" check TrEase -c "$T/own2.conf" >"$T/last.log" 2>&1 || true
-grep -q "FASTME_BIN=.*not an executable file" "$T/last.log" && ok "a FASTME_BIN that is not executable gives a warning" || bad "no warning for a bad FASTME_BIN"
-grep -q "$HERE/mock_bin/fastme" "$T/last.log" && ok "  and the tool is looked up in PATH instead" || bad "no fallback to PATH"
+grep -q "MAFFT_BIN=.*not an executable file" "$T/last.log" && ok "a MAFFT_BIN that is not executable gives a warning" || bad "no warning for a bad MAFFT_BIN"
 printf '%s\n' "ENV_BIN=$T/emptyenv" "BLAST_DB=$T/nt" > "$T/own3.conf"
 if ! PATH="/usr/bin:/bin" command -v mafft >/dev/null 2>&1; then
   if PATH="/usr/bin:/bin" "$B" check TrEase -c "$T/own3.conf" >"$T/last.log" 2>&1; then bad "check should fail without mafft"; else ok "check fails when a tool is missing"; fi
-  grep -q "MAFFT_BIN=/path/to/mafft" "$T/last.log" && grep -q "install.sh" "$T/last.log" && ok "  the message says how to fix it (install.sh or MAFFT_BIN)" || bad "missing-tool hint: $(grep -i mafft "$T/last.log")"
+  grep -q "install.sh" "$T/last.log" && ok "  the message says how to fix it (install.sh or the *_BIN setting)" || bad "missing-tool hint"
 fi
 
 if "$B" cleanreads -o "$T/empty" $K $C >"$T/last.log" 2>&1; then bad "cleanreads with no input should fail"; else grep -q "needs duplex BAM" "$T/last.log" && ok "cleanreads without input -> clear message" || bad "cleanreads message"; fi

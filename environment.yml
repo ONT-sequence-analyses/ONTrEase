@@ -1,4 +1,4 @@
-# The conda packages ONTrEase 1.0.0 uses (BUSCO is in its own file, environment.busco.yml: its dependencies conflict with the rest).
+# The conda packages ONTrEase 1.0.2 uses.
 # install.sh does NOT use this file as it is: it writes a reduced tools/environment.generated.yml with only the tools you did not
 # give a path for (--mafft-path, ...). Use this file by hand with:  conda env create -f environment.yml
 # Not in here (downloaded by install.sh from their official sources): Dorado, Porechop.
@@ -12,11 +12,11 @@ dependencies:
   - samtools >=1.17
   - nanofilt
   - blast >=2.14        # blastn, blastdbcmd, update_blastdb.pl
-  - mafft               # alignment 
+  - mafft               # alignment (module TrEase)
   - fastme              # distance tree (module TrEase, default)
-  - raxml-ng            # maximum-likelihood tree 
-  - mrbayes             # Bayesian tree 
-  - cd-hit              # cd-hit-est: redundancy removal 
+  - raxml-ng            # maximum-likelihood tree (TrEase --tree raxml-ng)
+  - mrbayes             # Bayesian tree (TrEase --tree mrbayes)
+  - cd-hit              # cd-hit-est: redundancy removal (module TrEase)
   - matplotlib          # plots of the report and the trees
   - curl
   - unzip
