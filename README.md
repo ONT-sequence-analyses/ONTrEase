@@ -2,7 +2,7 @@
 
 Nanopore **pod5 → duplex reads → clean reads → individual reads placed on phylogenetic trees** — three modules (`basecalling`, `cleanreads`, `TrEase`). Each module runs on its own, or all three are chained in one command. Nested input folders are analysed folder by folder; a read-statistics table and an HTML report are written for every run.
 
-Repository: <https://github.com/ONT-sequence-analyses/ONTrEase> · **Version 1.0.2**
+Repository: <https://github.com/ONT-sequence-analyses/ONTrEase> · **Version 1.0.3**
 
 ```bash
 git clone https://github.com/ONT-sequence-analyses/ONTrEase.git && cd ONTrEase
@@ -31,7 +31,11 @@ ONTrEase --help-all                          # every page, one after the other
 
 | package | = ONTanalyzer workflow | what it does | repository |
 |---|---|---|---|
+| **ONTanalyzer** | all of them | several kinds of analyses of nanopore data in one install (BLAST → MEGAN, assemblies, trees) | <https://github.com/ONT-sequence-analyses/ONTanalyzer> |
+| **MEGANiseONT** | `basecalling-cleanreads-MEGANise` | pod5 → clean reads → BLAST → MEGAN (`.rma6`, reads per taxon) | <https://github.com/ONT-sequence-analyses/MEGANiseONT> |
+| **GENOMiseONT** | `basecalling-cleanreads-GENOMise` | pod5 → clean reads → genome assembly + QUAST / gfastats / Inspector / BUSCO | <https://github.com/ONT-sequence-analyses/GENOMiseONT> |
 | **ONTrEase** (this package) | `basecalling-cleanreads-TrEase` | pod5 → clean reads → best BLAST hit per read → alignment → trees (placement of individual reads) | <https://github.com/ONT-sequence-analyses/ONTrEase> |
+| **ONT2cleanDuplex** | `basecalling-cleanreads` | pod5 → duplex reads → clean reads | <https://github.com/ONT-sequence-analyses/ONT2cleanDuplex> |
 
 ## Software needed (all of it is installed by `./install.sh`, or you point to your own copy)
 | program | needed by | `install.sh` installs it from | use your own copy |
@@ -125,6 +129,17 @@ ONTrEase installs programs, **not** databases (they are very large). You downloa
 ### Other downloads
 * **Dorado models** are downloaded by dorado at first use (internet needed; or `dorado download --model sup` beforehand).
 
+## MakeSyntax: write the command from a sentence
+```bash
+ONTrEase MakeSyntax "make a phylogenetic tree with fastme and raxml from /data/reads.fasta, 10 percent random reads"
+```
+prints the complete command line(s) for what the sentence says. Whatever is missing (organism, paths, kit, BLAST database …) is **asked for** instead of left out; in a script
+(`--no-ask`) the open questions are printed together with the `--answer KEY=VALUE` options that answer them. It works offline (a dictionary of the words people use
+for the options, tolerant to typos, plus a reader of numbers such as `2 kb`, `q10`, `>= 10`, `10 percent`), it never runs anything, and every command is made only
+of options of this package. `--verify` tests the printed commands with `--dry-run`; `--teach "PHRASE" --means "--option value"` adds your own words.
+Tutorial and a worked example: `docs/ONTrEase_Manual.md`; `ONTrEase MakeSyntax --help`.
+Not tested here: the BUSCO lineage names it suggests from the organism and the organelle fallback taxa (written from memory; check them with `busco --list-datasets`).
+
 ## Requirements
 * Linux x86_64, no root. **NVIDIA GPU + driver** for `basecalling`; the other modules need none.
 * perl with threads (normal on Debian/Ubuntu/RHEL); conda/mamba is used when present (`--install-miniforge` sets it up), without conda the tools are built directly and `make` + `g++` are needed
@@ -133,7 +148,7 @@ ONTrEase installs programs, **not** databases (they are very large). You downloa
 
 ## Install
 ```bash
-tar xzf ONTrEase-1.0.2.tar.gz && cd ONTrEase      # or: git clone https://github.com/ONT-sequence-analyses/ONTrEase.git
+tar xzf ONTrEase-1.0.3.tar.gz && cd ONTrEase      # or: git clone https://github.com/ONT-sequence-analyses/ONTrEase.git
 ./install.sh --install-miniforge --link-bin ~/.local/bin
 ```
 For **every** program in the table at the top, `install.sh` first uses the executable you name (`--<tool>-path`; nothing is downloaded for it); everything else is installed: one conda environment in `tools/env` (python, matplotlib and every conda tool you did not give a path for), Dorado and Porechop in `tools/`. The path that ends up being used for each program is written to `config/ONTrEase.conf` (`SAMTOOLS_BIN=…`), so nothing has to be added to `PATH` by hand.
@@ -183,6 +198,7 @@ Finished work is skipped on rerun (duplex BAMs, cleaned samples, complete BLAST 
 `basecalling` writes dorado's own messages for every barcode to `01_basecalling/logs/dorado_duplex_<barcode>.log` and reports the exit code (139 = segmentation fault, 137 = killed, often out of memory). A crash is retried once with `DORADO_DUPLEX_RETRY_EXTRA` (default `--batchsize 64`; set it empty for no retry). A barcode that still fails does not stop the others: they are finished, the failed barcode is named, its pod5 subset and the demux BAMs are kept, and the run ends with an error. Rerun the same command to finish only the failed barcode.
 
 ## Important notes
+* Removal of duplex-parent simplex reads needs the `dx` tag, which BAM carries. FASTQ input without `dx` in the headers cannot be filtered this way (a warning is printed).
 * Config search order: `-c FILE`, `$ONTANALYZER_CONFIG`, `./ONTrEase.conf`, `~/.config/ONTrEase/ONTrEase.conf`, `<bundle>/config/ONTrEase.conf`. Any setting: `--set KEY=VALUE`; `config/ONTrEase.conf.example` lists them all.
 
 ## Tests
@@ -191,6 +207,7 @@ bash tests/run_tests.sh          # modules, workflows, resume, kits, dorado cras
 bash tests/test_features.sh      # nested folders, --flat/--pool, read statistics, reports, option forms, module names
 bash tests/test_help.sh          # --help pages: every part lists its options, and only those
 bash tests/test_manual.sh        # every ONTrEase command in the tutorials of docs/ONTrEase_Manual.md is accepted (--dry-run)
+bash tests/test_makesyntax.sh     # MakeSyntax: sentences -> commands, questions, --verify through the real parser, --teach
 bash tests/test_package.sh       # only this package's modules and options exist; links to the other packages
 bash tests/test_installer.sh     # install.sh with a stand-in conda
 bash tests/test_uninstall.sh     # install.sh + uninstall.sh
@@ -198,5 +215,6 @@ bash tests/test_uninstall.sh     # install.sh + uninstall.sh
 No GPU, network or real tools needed.
 
 ## Changes
-**1.0.2** — brought up to the version of the ONTanalyzer family (same code as the TrEase part of ONTanalyzer 1.0.2). New compared with 1.0.0: a short `--help` page for every module and workflow (`--help-all` and Part 3 of the manual hold the long text) and a manual with tutorials (`docs/ONTrEase_Manual.md`).
+**1.0.3** — new command `ONTrEase MakeSyntax "sentence"`: writes the complete command line(s) from a sentence and asks for what is missing (offline, nothing is run; `--answer`, `--no-ask`, `--verify`, `--save`, `--teach`). The version number follows ONTanalyzer. No change of analysis behaviour.
+**1.0.3** — brought up to the version of the ONTanalyzer family (same code as the TrEase part of ONTanalyzer 1.0.3). New compared with 1.0.0: a short `--help` page for every module and workflow (`--help-all` and Part 3 of the manual hold the long text) and a manual with tutorials (`docs/ONTrEase_Manual.md`).
 **1.0.0** — first public release.

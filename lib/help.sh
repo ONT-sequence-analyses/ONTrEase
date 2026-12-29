@@ -219,6 +219,7 @@ OTHER COMMANDS
   check [module|workflow]   verify tools, GPU, databases
   report -o OUTDIR          rebuild the HTML report of a finished run
   workflows | version
+  MakeSyntax "sentence"     write the complete command line(s) from a sentence; asks for what is missing
 
 GENERAL OPTIONS (every module and workflow)
   -i, --input PATH      input of the first module
@@ -282,6 +283,10 @@ EXAMPLE
 EOF
 }
 
+help_makesyntax() {
+  python3 -I "$ONTANALYZER_HOME/lib/makesyntax.py" --prog "ONTrEase" --home "$ONTANALYZER_HOME" -- --help
+}
+
 help_workflows() {
   cat <<EOF
 ONTrEase $VERSION - workflows
@@ -306,6 +311,7 @@ help_topic() {
     check) help_check;;
     report) help_report;;
     workflows|workflow) help_workflows;;
+    makesyntax) help_makesyntax;;
     *) help_main;;
   esac
 }
@@ -313,7 +319,7 @@ help_topic() {
 help_all() {
   local t
   help_main
-  for t in basecalling cleanreads TrEase "$W_PHY" "$W_BC"; do
+  for t in basecalling cleanreads TrEase "$W_PHY" "$W_BC" makesyntax; do
     printf '\n%s\n\n' "================================================================================================"
     help_topic "$t"
   done

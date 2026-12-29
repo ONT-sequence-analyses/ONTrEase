@@ -158,7 +158,7 @@ for old in flye blastNxml blastNphy blastNxml-MEGANise basecalling-cleanreads-fl
   if "$B" "$old" -i "$T/one.fasta" -o "$T/old_$old" $C >"$T/last.log" 2>&1; then bad "old name '$old' must be rejected"; else logq "unknown command" "old name '$old' is rejected"; fi
 done
 t "workflow list names the package"          "$B" workflows
-"$B" workflows | grep -q "^basecalling-cleanreads-TrEase " && ok "  workflows lists basecalling-cleanreads-TrEase" || bad "workflows lacks basecalling-cleanreads-TrEase"
+"$B" workflows | grep "^basecalling-cleanreads-TrEase " >/dev/null && ok "  workflows lists basecalling-cleanreads-TrEase" || bad "workflows lacks basecalling-cleanreads-TrEase"
 t "alias ONTrEase dry run"                    "$B" ONTrEase -i "$T/pod5" -o "$T/a1" $K $C --dry-run
 t "alias all dry run"                        "$B" all -i "$T/pod5" -o "$T/a2" $K $C --dry-run
 echo

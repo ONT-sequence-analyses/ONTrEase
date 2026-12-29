@@ -1,6 +1,6 @@
 # ONTrEase — Manual
 
-**Version 1.0.2** · nanopore **pod5 → duplex reads → clean reads → individual reads placed on phylogenetic trees**
+**Version 1.0.3** · nanopore **pod5 → duplex reads → clean reads → individual reads placed on phylogenetic trees**
 
 This manual has three parts.
 
@@ -28,6 +28,7 @@ ONTrEase is one of several stand-alone packages of the same family (all at <http
 9. Config file, `--set`, resume, `--force`, `--dry-run`
 10. Reading the results and rebuilding the report
 11. When something goes wrong
+12. Writing the command from a sentence: `MakeSyntax`
 
 ---
 
@@ -327,6 +328,81 @@ ONTrEase report -o results/run1
 | TrEase is very slow | too many reads: `--random-percent 10`, `--longest-percent` or `--bestQ-percent`; a MrBayes run with the default 5 000 000 generations is long: `--mrbayes-ngen 1000000` |
 | the report is missing | the run was started with `--no-report`, or it failed before the end: `ONTrEase report -o OUTDIR` |
 
+## 12. Writing the command from a sentence: `MakeSyntax`
+
+`ONTrEase MakeSyntax "…"` turns a sentence into the complete command line (or the few command lines) that do what you describe. It **prints commands only; it
+never runs anything**, and it works **offline** — there is no AI service behind it: it looks for the words people use for the options (typos are tolerated,
+`organnel` is understood), reads numbers (`2000`, `2 kb`, `q10`, `10q`, `>= 10`, `10 percent`, `32 threads`) and then checks what every command needs.
+**What is missing is asked for**, one question at a time, instead of printing an incomplete command. If you run it in a script (or add `--no-ask`), the open
+questions are printed together with the `--answer` options that answer them, and the exit status is 2.
+ONTrEase contains only some of the modules of the family. A sentence that needs a module this package does not have is answered with the question "Continue with the rest? (yes / no)"; with *yes* the commands of the modules it has are printed, with *no* nothing is printed and the message says which package has the module (ONTanalyzer has all of them).
+
+
+Example — the sentence says nothing about the organism's genus, the kit, the paths or the BLAST database:
+
+```bash
+ONTrEase MakeSyntax "make a phylogenetic tree with fastme and raxml from /data/reads.fasta, 10 percent random reads" --no-ask
+```
+```text
+I understood:
+  goal                     trees   ("tree")
+  input                    /data/reads.fasta
+  input kind               fasta   ("/data/reads.fasta")
+  tree methods             fastme, raxml-ng
+  reads blasted            random 10 %   ("10 percent")
+
+I need 2 more answer(s) before I can give you a complete command:
+ 1. Where is the BLAST database (e.g. /db/nt)?  (needed to find the taxa)
+ 2. Name of the output folder?
+
+Rerun with the answers, e.g.:
+  ONTrEase MakeSyntax 'make a phylogenetic tree with fastme and raxml from /data/reads.fasta, 10 percent random reads' --answer blast_db=<...> --answer outdir=<...>
+(or run it in a terminal without --no-ask: it then asks the questions one by one)
+```
+
+Give the answers in advance (or answer the questions in the terminal when you do not use `--no-ask`):
+
+```bash
+ONTrEase MakeSyntax "make a phylogenetic tree with fastme and raxml from /data/reads.fasta, 10 percent random reads" \
+    --answer blast_db=/db/nt \
+    --answer outdir=trees_run7
+```
+```text
+I understood:
+  goal                     trees   ("tree")
+  input                    /data/reads.fasta
+  input kind               fasta   ("/data/reads.fasta")
+  tree methods             fastme, raxml-ng
+  reads blasted            random 10 %   ("10 percent")
+
+Run this command:
+
+  ONTrEase TrEase -i /data/reads.fasta -o trees_run7 --blast-db /db/nt --random-percent 10 \
+        --tree fastme,raxml-ng
+
+What the options do:
+  --blast-db /db/nt                  BLAST database /db/nt
+  --random-percent 10                blast a random 10 % of the reads
+  --tree fastme,raxml-ng             tree method(s): fastme,raxml-ng
+
+Before running: 'ONTrEase check <module>' tests that the needed programs are installed (ONTrEase check TrEase); add --dry-run to any command to see the plan first.
+```
+
+Things to know
+
+* Every command is built only from the options of **this** package; words it does not use are listed under "Words not used", so nothing is silently ignored.
+* When no single workflow of the package covers everything the sentence asks for, the output is **several commands for the same output folder**, run one
+  after the other; the later ones have no `-i` and take the result of the earlier one.
+* `--verify` runs every printed command with `--dry-run` through the real program (needs the programs of the package, nothing is analysed) and stops with status 4
+  if one of them is not accepted. `--save FILE` also writes the commands to a shell script. `--quiet` prints only the commands.
+* Taught phrases: when it does not know a word you use, `--teach "PHRASE" --means "WHAT"` remembers it for you (`--means` is a list of options of this package, e.g.
+  `"--contam-taxa Bacteria"`, or `concept:NAME`); `--phrasebook` lists the taught phrases and the concepts; `--forget "PHRASE"` removes one. Your phrasebook is
+  `~/.config/ONTrEase/makesyntax_phrases.tsv`; `config/makesyntax_phrases.tsv` in the package folder (create it, same format) is shared with the whole lab.
+* Names that come from the organism (the BUSCO lineage, the taxon for the organelle references) are suggestions: check the BUSCO lineage with
+  `busco --list-datasets` for the version you installed, or delete the option to let BUSCO choose.
+* The explanation under "What the options do" and the notes are part of the output: read them before you run the commands, and run `ONTrEase check` for the modules
+  used.
+
 ---
 
 # Part 2 — Reference
@@ -472,7 +548,7 @@ This is the complete, detailed text of every help page of ONTrEase, page by page
 ## Main page — `ONTrEase --help`
 
 ```text
-ONTrEase 1.0.2 - nanopore pod5 -> duplex reads -> clean reads -> reads placed on trees
+ONTrEase 1.0.3 - nanopore pod5 -> duplex reads -> clean reads -> reads placed on trees
 
 USAGE
   ONTrEase <module|workflow> -i INPUT -o OUTDIR [options]
@@ -513,7 +589,7 @@ Other analyses (assembly, BLAST + MEGAN, trees): ONTanalyzer, https://github.com
 ## `ONTrEase basecalling --help`
 
 ```text
-ONTrEase 1.0.2 - basecalling
+ONTrEase 1.0.3 - basecalling
 
 USAGE
   ONTrEase basecalling -i INPUT -o OUTDIR [options]
@@ -563,7 +639,7 @@ EXAMPLES
 ## `ONTrEase cleanreads --help`
 
 ```text
-ONTrEase 1.0.2 - cleanreads
+ONTrEase 1.0.3 - cleanreads
 
 USAGE
   ONTrEase cleanreads -i INPUT -o OUTDIR [options]
@@ -615,7 +691,7 @@ EXAMPLES
 ## `ONTrEase TrEase --help`
 
 ```text
-ONTrEase 1.0.2 - TrEase
+ONTrEase 1.0.3 - TrEase
 
 USAGE
   ONTrEase TrEase -i INPUT -o OUTDIR [options]
@@ -674,7 +750,7 @@ EXAMPLES
 ## `ONTrEase basecalling-cleanreads-TrEase --help`
 
 ```text
-ONTrEase 1.0.2 - workflow basecalling-cleanreads-TrEase
+ONTrEase 1.0.3 - workflow basecalling-cleanreads-TrEase
 
 USAGE
   ONTrEase basecalling-cleanreads-TrEase -i INPUT -o OUTDIR [options]
@@ -756,7 +832,7 @@ EXAMPLES
 ## `ONTrEase basecalling-cleanreads --help`
 
 ```text
-ONTrEase 1.0.2 - workflow basecalling-cleanreads
+ONTrEase 1.0.3 - workflow basecalling-cleanreads
 
 USAGE
   ONTrEase basecalling-cleanreads -i INPUT -o OUTDIR [options]
@@ -813,3 +889,35 @@ EXAMPLES
   ONTrEase basecalling-cleanreads -i /data/run1/pod5 -o /data/results/run1 --kit SQK-NBD114-24
 ```
 
+## `ONTrEase MakeSyntax --help`
+
+```text
+ONTrEase MakeSyntax - write the complete command line(s) from a sentence
+
+USAGE
+  ONTrEase MakeSyntax "what you want to do" [options]
+
+EXAMPLES
+  ONTrEase MakeSyntax "make a phylogenetic tree with fastme and raxml from /data/reads.fasta, 10 percent random reads"
+
+What is missing is ASKED (one question at a time in a terminal); in a script the open questions are printed instead.
+Only commands are printed - nothing is run.
+
+OPTIONS
+  --answer KEY=VALUE   answer a question in advance (the key is printed with every question); repeatable
+  --ask                always ask on standard input (for pipes and tests)
+  --no-ask             never ask: print the open questions and exit with status 2
+  --quiet              print only the command(s)
+  --save FILE          also write the command(s) to a shell script
+  --verify             test every command with --dry-run (needs the tools of the package; nothing is run)
+  --teach "PHRASE" --means "WHAT"   teach a phrase: WHAT = options of this package (e.g. "--contam-taxa Bacteria")
+                                     or concept:NAME (a synonym of a built-in concept, e.g. concept:contam_cue)
+  --forget "PHRASE"    remove a taught phrase
+  --phrasebook         list the taught phrases and the concepts that can be taught
+  -h, --help           this page
+
+Exit status: 0 = commands printed | 2 = questions are open | 3 = not possible / nothing understood
+
+Phrasebook: /tmp/msdoc6r3gdqba/.config/ONTrEase/makesyntax_phrases.tsv  (yours)   and  config/makesyntax_phrases.tsv in the package (shared with the lab).
+Words it did not use are listed, and written to makesyntax_unrecognised.log next to your phrasebook - teach them with --teach.
+```
